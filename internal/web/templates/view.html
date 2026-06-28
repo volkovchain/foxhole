@@ -1,0 +1,44 @@
+{{define "title"}}{{.Rec.Title}}{{end}}
+{{define "content"}}
+<p class="crumb"><a href="/vault">← Сейф</a></p>
+<h1>{{.Rec.Title}} <span class="tag">{{.Rec.Type}}</span></h1>
+
+<dl class="fields">
+  {{if .Rec.Username}}<dt>Логин</dt><dd>{{.Rec.Username}}</dd>{{end}}
+  {{if .Rec.Host}}<dt>Хост/URL</dt><dd>{{.Rec.Host}}</dd>{{end}}
+  {{if .Rec.Tags}}<dt>Теги</dt><dd>{{range .Rec.Tags}}<a href="/vault?tag={{.}}" class="tag">{{.}}</a> {{end}}</dd>{{end}}
+  {{if .Rec.Notes}}<dt>Заметки</dt><dd>{{.Rec.Notes}}</dd>{{end}}
+  {{if .Rec.NextDue}}<dt>Ротация</dt>
+    <dd>каждые {{.Rec.RotationPeriodDays}} дн., следующая {{.Rec.NextDue}}
+      {{if .Rec.Overdue}}<span class="warn">⚠ просрочена</span>{{end}}</dd>{{end}}
+</dl>
+
+<details class="secret-box">
+  <summary>Показать секрет</summary>
+  <input class="secret" type="text" readonly value="{{.Rec.Secret}}">
+</details>
+
+{{if .Rec.History}}
+<details>
+  <summary>История ({{len .Rec.History}})</summary>
+  <ul class="history">
+    {{range .Rec.History}}<li><code>{{.Secret}}</code> <span class="muted small">заменён {{.ReplacedAt.Format "2006-01-02 15:04"}}</span></li>{{end}}
+  </ul>
+</details>
+{{end}}
+
+<div class="actions">
+  <a class="btn" href="/vault/{{.Rec.ID}}/edit">Редактировать</a>
+
+  <form method="post" action="/vault/{{.Rec.ID}}/rotate" class="inline rotate" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="text" name="secret" placeholder="новый секрет" required autocomplete="off">
+    <button type="submit">Ротировать</button>
+  </form>
+
+  <form method="post" action="/vault/{{.Rec.ID}}/delete" class="inline">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button type="submit" class="danger">Удалить</button>
+  </form>
+</div>
+{{end}}

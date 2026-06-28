@@ -1,0 +1,23 @@
+# Собранные бинарники (go build в корне)
+/foxhole
+/foxholed
+
+# Каталоги Tor hidden service — содержат ПРИВАТНЫЙ ключ onion-адреса, никогда не коммитить
+*.onion/
+
+# Каталог данных контура (keystore.bin, chat.dat) — секреты под DEK; по умолчанию вне репо,
+# но игнорируем на случай локального FOXHOLE_DIR=./...
+/data/
+keystore.bin
+chat.dat
+
+# Go / тестовые артефакты
+*.test
+*.out
+coverage.*
+
+# Редакторы / ОС
+.idea/
+.vscode/
+*.swp
+.DS_Store

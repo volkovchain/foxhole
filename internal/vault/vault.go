@@ -1,0 +1,322 @@
+// Package vault реализует хранилище доступов Foxhole: записи (пароли, ключи, токены,
+// заметки), версионирование секретов и напоминания о ротации.
+//
+// M1-упрощение: весь vault шифруется одним AEAD-блобом под DEK (whole-vault blob), а не
+// по-записям. Для персонального масштаба этого достаточно; crypto-erase работает одинаково
+// (уничтожается keystore, после чего блоб инертен). Переход на per-record/BoltDB — позже.
+//
+// Известное ограничение: секреты в памяти лежат как Go-string (неизменяемые, не затираются).
+// В CLI процесс короткоживущий; для долгоживущего демона (M2+) это будет пересмотрено.
+package vault
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"sort"
+	"strings"
+	"time"
+
+	"foxhole/internal/crypto"
+)
+
+// ErrNotFound — запись не найдена.
+var ErrNotFound = errors.New("vault: record not found")
+
+// RecordType — тип записи доступа.
+type RecordType string
+
+const (
+	TypePassword RecordType = "password"
+	TypeSSHKey   RecordType = "ssh-key"
+	TypeAPIToken RecordType = "api-token"
+	TypeNote     RecordType = "note"
+)
+
+// SecretVersion — архивная версия секрета (при ротации/изменении).
+type SecretVersion struct {
+	Secret     string    `json:"secret"`
+	ReplacedAt time.Time `json:"replaced_at"`
+}
+
+// Record — единица хранения доступа.
+type Record struct {
+	ID                 string          `json:"id"`
+	Title              string          `json:"title"`
+	Type               RecordType      `json:"type"`
+	Username           string          `json:"username,omitempty"`
+	Secret             string          `json:"secret,omitempty"`
+	Host               string          `json:"host,omitempty"`
+	Tags               []string        `json:"tags,omitempty"`
+	Notes              string          `json:"notes,omitempty"`
+	CreatedAt          time.Time       `json:"created_at"`
+	UpdatedAt          time.Time       `json:"updated_at"`
+	RotationPeriodDays int             `json:"rotation_period_days,omitempty"`
+	LastRotatedAt      time.Time       `json:"last_rotated_at,omitempty"`
+	History            []SecretVersion `json:"history,omitempty"`
+}
+
+// NextRotationDue возвращает дату следующей ротации (база + период) и ok=false, если
+// ротация для записи не настроена.
+func (r Record) NextRotationDue() (time.Time, bool) {
+	if r.RotationPeriodDays <= 0 {
+		return time.Time{}, false
+	}
+	base := r.LastRotatedAt
+	if base.IsZero() {
+		base = r.CreatedAt
+	}
+	return base.AddDate(0, 0, r.RotationPeriodDays), true
+}
+
+// RotationOverdue сообщает, просрочена ли ротация на момент now.
+func (r Record) RotationOverdue(now time.Time) bool {
+	due, ok := r.NextRotationDue()
+	if !ok {
+		return false
+	}
+	return now.After(due)
+}
+
+// Vault — расшифрованное хранилище в памяти, привязанное к файлу и DEK.
+type Vault struct {
+	path    string
+	dek     []byte
+	Records []Record `json:"records"`
+}
+
+type fileModel struct {
+	Records []Record `json:"records"`
+}
+
+// Create создаёт пустой vault по пути path, зашифрованный под dek, и сохраняет его.
+func Create(path string, dek []byte) (*Vault, error) {
+	v := &Vault{path: path, dek: dek, Records: []Record{}}
+	if err := v.Save(); err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
+// Open читает и расшифровывает vault с диска под dek. Неверный dek → crypto.ErrDecrypt.
+func Open(path string, dek []byte) (*Vault, error) {
+	blob, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	plain, err := crypto.Decrypt(dek, blob)
+	if err != nil {
+		return nil, err
+	}
+	var fm fileModel
+	if err := json.Unmarshal(plain, &fm); err != nil {
+		return nil, err
+	}
+	crypto.Zero(plain)
+	if fm.Records == nil {
+		fm.Records = []Record{}
+	}
+	return &Vault{path: path, dek: dek, Records: fm.Records}, nil
+}
+
+// Save сериализует и атомарно записывает зашифрованный vault.
+func (v *Vault) Save() error {
+	plain, err := json.Marshal(fileModel{Records: v.Records})
+	if err != nil {
+		return err
+	}
+	blob, err := crypto.Encrypt(v.dek, plain)
+	crypto.Zero(plain)
+	if err != nil {
+		return err
+	}
+	return crypto.WriteFileAtomic(v.path, blob, 0o600)
+}
+
+// Add добавляет запись: присваивает ID (если пуст) и метки времени, затем сохраняет.
+func (v *Vault) Add(r Record) (Record, error) {
+	now := time.Now().UTC()
+	if r.ID == "" {
+		id, err := newID()
+		if err != nil {
+			return Record{}, err
+		}
+		r.ID = id
+	}
+	if r.Type == "" {
+		r.Type = TypePassword
+	}
+	r.CreatedAt = now
+	r.UpdatedAt = now
+	v.Records = append(v.Records, r)
+	if err := v.Save(); err != nil {
+		return Record{}, err
+	}
+	return r, nil
+}
+
+// List возвращает копию всех записей, отсортированную по заголовку.
+func (v *Vault) List() []Record {
+	out := make([]Record, len(v.Records))
+	copy(out, v.Records)
+	sort.Slice(out, func(i, j int) bool {
+		return strings.ToLower(out[i].Title) < strings.ToLower(out[j].Title)
+	})
+	return out
+}
+
+// AllTags возвращает отсортированный список уникальных тегов всех записей. Дедупликация — без
+// учёта регистра; в результат попадает первое встреченное написание тега.
+func (v *Vault) AllTags() []string {
+	seen := map[string]string{} // lower → оригинальное написание
+	for _, r := range v.Records {
+		for _, t := range r.Tags {
+			t = strings.TrimSpace(t)
+			if t == "" {
+				continue
+			}
+			if lt := strings.ToLower(t); seen[lt] == "" {
+				seen[lt] = t
+			}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for _, orig := range seen {
+		out = append(out, orig)
+	}
+	sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i]) < strings.ToLower(out[j]) })
+	return out
+}
+
+// Filter возвращает записи, удовлетворяющие свободному запросу query (подстрока без учёта
+// регистра по названию/логину/хосту/заметкам/тегам — но НЕ по секрету) И тегу tag (точное
+// совпадение без учёта регистра). Пустой критерий не ограничивает. Сортировка — как в List.
+//
+// Секрет в поиск намеренно не входит: совпадение по значению секрета и бесполезно для навигации,
+// и нежелательно (лишняя поверхность для утечки содержимого).
+func (v *Vault) Filter(query, tag string) []Record {
+	q := strings.ToLower(strings.TrimSpace(query))
+	tg := strings.ToLower(strings.TrimSpace(tag))
+	out := make([]Record, 0, len(v.Records))
+	for _, r := range v.Records {
+		if tg != "" && !recordHasTag(r, tg) {
+			continue
+		}
+		if q != "" && !recordMatches(r, q) {
+			continue
+		}
+		out = append(out, r)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return strings.ToLower(out[i].Title) < strings.ToLower(out[j].Title)
+	})
+	return out
+}
+
+func recordHasTag(r Record, lowerTag string) bool {
+	for _, t := range r.Tags {
+		if strings.ToLower(strings.TrimSpace(t)) == lowerTag {
+			return true
+		}
+	}
+	return false
+}
+
+func recordMatches(r Record, lowerQuery string) bool {
+	if strings.Contains(strings.ToLower(r.Title), lowerQuery) ||
+		strings.Contains(strings.ToLower(r.Username), lowerQuery) ||
+		strings.Contains(strings.ToLower(r.Host), lowerQuery) ||
+		strings.Contains(strings.ToLower(r.Notes), lowerQuery) {
+		return true
+	}
+	for _, t := range r.Tags {
+		if strings.Contains(strings.ToLower(t), lowerQuery) {
+			return true
+		}
+	}
+	return false
+}
+
+// Find ищет запись по точному ID или (без учёта регистра) по заголовку.
+func (v *Vault) Find(idOrTitle string) (*Record, int, bool) {
+	for i := range v.Records {
+		if v.Records[i].ID == idOrTitle {
+			return &v.Records[i], i, true
+		}
+	}
+	for i := range v.Records {
+		if strings.EqualFold(v.Records[i].Title, idOrTitle) {
+			return &v.Records[i], i, true
+		}
+	}
+	return nil, -1, false
+}
+
+// Update заменяет запись с тем же ID и сохраняет.
+func (v *Vault) Update(r Record) error {
+	for i := range v.Records {
+		if v.Records[i].ID == r.ID {
+			r.CreatedAt = v.Records[i].CreatedAt
+			r.UpdatedAt = time.Now().UTC()
+			v.Records[i] = r
+			return v.Save()
+		}
+	}
+	return ErrNotFound
+}
+
+// Delete удаляет запись по ID или заголовку и сохраняет.
+func (v *Vault) Delete(idOrTitle string) error {
+	_, idx, ok := v.Find(idOrTitle)
+	if !ok {
+		return ErrNotFound
+	}
+	v.Records = append(v.Records[:idx], v.Records[idx+1:]...)
+	return v.Save()
+}
+
+// Rotate заменяет секрет записи новым значением, архивируя предыдущее в History и
+// обновляя LastRotatedAt. now передаётся явно (тестируемость).
+func (v *Vault) Rotate(idOrTitle, newSecret string, now time.Time) error {
+	rec, idx, ok := v.Find(idOrTitle)
+	if !ok {
+		return ErrNotFound
+	}
+	if rec.Secret != "" {
+		v.Records[idx].History = append(v.Records[idx].History, SecretVersion{
+			Secret:     rec.Secret,
+			ReplacedAt: now.UTC(),
+		})
+	}
+	v.Records[idx].Secret = newSecret
+	v.Records[idx].LastRotatedAt = now.UTC()
+	v.Records[idx].UpdatedAt = now.UTC()
+	return v.Save()
+}
+
+// DueForRotation возвращает записи, у которых ротация просрочена на момент now,
+// отсортированные по дате (самые просроченные первыми).
+func (v *Vault) DueForRotation(now time.Time) []Record {
+	var due []Record
+	for _, r := range v.Records {
+		if r.RotationOverdue(now) {
+			due = append(due, r)
+		}
+	}
+	sort.Slice(due, func(i, j int) bool {
+		di, _ := due[i].NextRotationDue()
+		dj, _ := due[j].NextRotationDue()
+		return di.Before(dj)
+	})
+	return due
+}
+
+func newID() (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}

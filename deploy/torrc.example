@@ -1,0 +1,18 @@
+# Foxhole — Tor v3 hidden service для foxholed.
+# Демон слушает ТОЛЬКО loopback; Tor публикует его как onion и выполняет rendezvous.
+# Вставьте в /etc/tor/torrc (или отдельный файл, включаемый в него) и перезапустите tor.
+
+HiddenServiceDir /var/lib/tor/foxhole/
+HiddenServiceVersion 3
+# Внешний onion-порт 80 → локальный демон. Правую часть меняйте при ином флаге -addr.
+HiddenServicePort 80 127.0.0.1:8765
+
+# --- Авторизация клиента: СЕТЕВОЙ ВТОРОЙ ФАКТОР (настоятельно рекомендуется) ---
+# Включается простым наличием файлов в <HiddenServiceDir>/authorized_clients/*.auth.
+# Без приватного ключа клиента onion не отвечает даже на rendezvous — знание адреса
+# само по себе бесполезно. Генерация ключей и форматы файлов — в deploy/README.md.
+#
+#   /var/lib/tor/foxhole/authorized_clients/owner.auth
+#       содержит одну строку:   descriptor:x25519:<BASE32_PUBLIC_KEY>
+#
+# Приватный ключ добавляется в Tor НА СТОРОНЕ КЛИЕНТА (ClientOnionAuthDir), не здесь.

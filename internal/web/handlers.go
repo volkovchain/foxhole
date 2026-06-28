@@ -1,0 +1,361 @@
+package web
+
+import (
+	"crypto/subtle"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"foxhole/internal/contour"
+	"foxhole/internal/crypto"
+	"foxhole/internal/vault"
+)
+
+// --- корень / настройка / вход ---
+
+func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
+	if !s.contour.Exists() {
+		s.html(w, "setup", viewData{})
+		return
+	}
+	if s.sessionValid(r) {
+		redirect(w, r, "/vault")
+		return
+	}
+	s.html(w, "login", viewData{})
+}
+
+func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
+	if s.contour.Exists() {
+		redirect(w, r, "/")
+		return
+	}
+	login := []byte(r.PostFormValue("login"))
+	login2 := []byte(r.PostFormValue("login_confirm"))
+	duress := []byte(r.PostFormValue("duress"))
+	duress2 := []byte(r.PostFormValue("duress_confirm"))
+	defer zeroAll(login, login2, duress, duress2)
+
+	switch {
+	case len(login) == 0 || len(duress) == 0:
+		s.html(w, "setup", viewData{Error: "пароли не должны быть пустыми"})
+	case !bytesEqual(login, login2) || !bytesEqual(duress, duress2):
+		s.html(w, "setup", viewData{Error: "пароли не совпадают"})
+	case bytesEqual(login, duress):
+		s.html(w, "setup", viewData{Error: "пароль входа и duress-пароль должны различаться"})
+	default:
+		if err := s.contour.Init(login, duress); err != nil {
+			s.html(w, "setup", viewData{Error: err.Error()})
+			return
+		}
+		redirect(w, r, "/")
+	}
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if !s.contour.Exists() {
+		redirect(w, r, "/")
+		return
+	}
+
+	s.mu.Lock()
+	if now := s.now(); now.Before(s.lockUntil) {
+		wait := int(s.lockUntil.Sub(now).Seconds()) + 1
+		s.mu.Unlock()
+		s.html(w, "login", viewData{Error: fmt.Sprintf("слишком много попыток, подождите ~%d с", wait)})
+		return
+	}
+	s.mu.Unlock()
+
+	pw := []byte(r.PostFormValue("password"))
+	sess, outcome, err := s.contour.Unlock(pw)
+	crypto.Zero(pw)
+	if err != nil {
+		s.html(w, "login", viewData{Error: "не удалось открыть контур"})
+		return
+	}
+	if outcome == contour.Wrong {
+		s.mu.Lock()
+		s.failCount++
+		s.lockUntil = s.now().Add(s.backoffLocked())
+		s.mu.Unlock()
+		s.html(w, "login", viewData{Error: "неверный пароль"})
+		return
+	}
+
+	// Normal или Duress: устанавливаем сессию. Подменная (duress) ведёт себя как обычная.
+	s.mu.Lock()
+	s.establishLocked(sess)
+	token := s.token
+	s.mu.Unlock()
+	setSessionCookie(w, token)
+	redirect(w, r, "/vault")
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	s.Lock()
+	clearSessionCookie(w)
+	redirect(w, r, "/")
+}
+
+// --- сейф ---
+
+func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
+	s.withSession(w, r, func(sess *contour.Session, csrf string) {
+		now := s.now()
+		query := strings.TrimSpace(r.URL.Query().Get("q"))
+		tag := strings.TrimSpace(r.URL.Query().Get("tag"))
+		var rows []recordRow
+		for _, rec := range sess.Vault().Filter(query, tag) {
+			rows = append(rows, s.row(rec, now))
+		}
+		s.html(w, "list", viewData{
+			Authed: true, CSRF: csrf, Records: rows, Now: now,
+			Query: query, Tag: tag, AllTags: sess.Vault().AllTags(),
+		})
+	})
+}
+
+func (s *Server) handleView(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	s.withSession(w, r, func(sess *contour.Session, csrf string) {
+		rec, _, ok := sess.Vault().Find(id)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		s.html(w, "view", viewData{Authed: true, CSRF: csrf, Rec: s.recordView(*rec)})
+	})
+}
+
+func (s *Server) handleNewForm(w http.ResponseWriter, r *http.Request) {
+	s.withSession(w, r, func(_ *contour.Session, csrf string) {
+		s.html(w, "form", viewData{Authed: true, CSRF: csrf, Form: &formData{
+			Action: "/vault/new", SubmitLabel: "Добавить", Types: recordTypes,
+			Type: string(vault.TypePassword), RotationDays: "0",
+		}})
+	})
+}
+
+func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
+	s.withSession(w, r, func(sess *contour.Session, csrf string) {
+		rec := recordFromForm(r)
+		if rec.Title == "" || rec.Secret == "" {
+			s.html(w, "form", viewData{Authed: true, CSRF: csrf,
+				Error: "название и секрет обязательны", Form: formFromRequest(r, "/vault/new", "Добавить")})
+			return
+		}
+		if rec.RotationPeriodDays > 0 {
+			rec.LastRotatedAt = s.now().UTC()
+		}
+		if _, err := sess.Vault().Add(rec); err != nil {
+			s.html(w, "form", viewData{Authed: true, CSRF: csrf,
+				Error: err.Error(), Form: formFromRequest(r, "/vault/new", "Добавить")})
+			return
+		}
+		redirect(w, r, "/vault")
+	})
+}
+
+func (s *Server) handleEditForm(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	s.withSession(w, r, func(sess *contour.Session, csrf string) {
+		rec, _, ok := sess.Vault().Find(id)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		s.html(w, "form", viewData{Authed: true, CSRF: csrf, Form: &formData{
+			Action: "/vault/" + rec.ID + "/edit", SubmitLabel: "Сохранить", Types: recordTypes,
+			ID: rec.ID, Title: rec.Title, Type: string(rec.Type), Username: rec.Username,
+			Host: rec.Host, Tags: strings.Join(rec.Tags, ", "), Notes: rec.Notes,
+			RotationDays: strconv.Itoa(rec.RotationPeriodDays), Secret: rec.Secret,
+		}})
+	})
+}
+
+func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	s.withSession(w, r, func(sess *contour.Session, csrf string) {
+		rec, _, ok := sess.Vault().Find(id)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		upd := recordFromForm(r)
+		upd.ID = rec.ID
+		upd.LastRotatedAt = rec.LastRotatedAt // ротацию и историю правка не трогает
+		upd.History = rec.History
+		if upd.Title == "" || upd.Secret == "" {
+			fd := formFromRequest(r, "/vault/"+rec.ID+"/edit", "Сохранить")
+			fd.ID = rec.ID
+			s.html(w, "form", viewData{Authed: true, CSRF: csrf, Error: "название и секрет обязательны", Form: fd})
+			return
+		}
+		if err := sess.Vault().Update(upd); err != nil {
+			s.html(w, "form", viewData{Authed: true, CSRF: csrf, Error: err.Error(),
+				Form: formFromRequest(r, "/vault/"+rec.ID+"/edit", "Сохранить")})
+			return
+		}
+		redirect(w, r, "/vault/"+rec.ID)
+	})
+}
+
+func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	s.withSession(w, r, func(sess *contour.Session, _ string) {
+		_ = sess.Vault().Delete(id)
+		redirect(w, r, "/vault")
+	})
+}
+
+func (s *Server) handleRotate(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	s.withSession(w, r, func(sess *contour.Session, _ string) {
+		sec := r.PostFormValue("secret")
+		if strings.TrimSpace(sec) != "" {
+			_ = sess.Vault().Rotate(id, sec, s.now())
+		}
+		redirect(w, r, "/vault/"+id)
+	})
+}
+
+// --- настройки ---
+
+func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
+	s.withSession(w, r, func(_ *contour.Session, csrf string) {
+		s.html(w, "settings", viewData{Authed: true, CSRF: csrf})
+	})
+}
+
+func (s *Server) handlePasswd(w http.ResponseWriter, r *http.Request) {
+	s.withSession(w, r, func(sess *contour.Session, csrf string) {
+		np := []byte(r.PostFormValue("new"))
+		nc := []byte(r.PostFormValue("new_confirm"))
+		defer zeroAll(np, nc)
+		if len(np) == 0 || !bytesEqual(np, nc) {
+			s.html(w, "settings", viewData{Authed: true, CSRF: csrf, Error: "пароли пусты или не совпадают"})
+			return
+		}
+		if err := sess.ChangeLoginPassword(np); err != nil {
+			s.html(w, "settings", viewData{Authed: true, CSRF: csrf, Error: friendlyErr(err)})
+			return
+		}
+		s.html(w, "settings", viewData{Authed: true, CSRF: csrf, Flash: "Пароль входа изменён."})
+	})
+}
+
+func (s *Server) handleSetDuress(w http.ResponseWriter, r *http.Request) {
+	s.withSession(w, r, func(sess *contour.Session, csrf string) {
+		np := []byte(r.PostFormValue("new"))
+		nc := []byte(r.PostFormValue("new_confirm"))
+		defer zeroAll(np, nc)
+		if len(np) == 0 || !bytesEqual(np, nc) {
+			s.html(w, "settings", viewData{Authed: true, CSRF: csrf, Error: "пароли пусты или не совпадают"})
+			return
+		}
+		if err := sess.SetDuressPassword(np); err != nil {
+			s.html(w, "settings", viewData{Authed: true, CSRF: csrf, Error: friendlyErr(err)})
+			return
+		}
+		s.html(w, "settings", viewData{Authed: true, CSRF: csrf, Flash: "Duress-пароль изменён."})
+	})
+}
+
+// --- backoff / cookie / helpers ---
+
+// backoffLocked вычисляет задержку до следующей попытки. Держит s.mu.
+func (s *Server) backoffLocked() time.Duration {
+	d := time.Second << uint(min(s.failCount-1, 8)) // 1,2,4,…,256 с
+	return min(d, 5*time.Minute)
+}
+
+func setSessionCookie(w http.ResponseWriter, token string) {
+	http.SetCookie(w, &http.Cookie{
+		Name: cookieName, Value: token, Path: "/",
+		HttpOnly: true, SameSite: http.SameSiteStrictMode,
+		// Secure не ставим: .onion работает по http (транспорт шифрует Tor); Secure требует
+		// https и привёл бы к отбрасыванию cookie.
+	})
+}
+
+func clearSessionCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name: cookieName, Value: "", Path: "/", MaxAge: -1,
+		HttpOnly: true, SameSite: http.SameSiteStrictMode,
+	})
+}
+
+func (s *Server) row(rec vault.Record, now time.Time) recordRow {
+	row := recordRow{ID: rec.ID, Title: rec.Title, Type: rec.Type, Username: rec.Username, Tags: rec.Tags}
+	if due, ok := rec.NextRotationDue(); ok {
+		row.NextDue = due.Format("2006-01-02")
+		row.Overdue = now.After(due)
+	}
+	return row
+}
+
+func (s *Server) recordView(rec vault.Record) *recordView {
+	rv := &recordView{Record: rec}
+	if due, ok := rec.NextRotationDue(); ok {
+		rv.NextDue = due.Format("2006-01-02")
+		rv.Overdue = s.now().After(due)
+	}
+	return rv
+}
+
+func recordFromForm(r *http.Request) vault.Record {
+	var rec vault.Record
+	rec.Title = strings.TrimSpace(r.PostFormValue("title"))
+	rec.Type = vault.RecordType(orDefault(r.PostFormValue("type"), string(vault.TypePassword)))
+	rec.Username = strings.TrimSpace(r.PostFormValue("username"))
+	rec.Host = strings.TrimSpace(r.PostFormValue("host"))
+	rec.Notes = r.PostFormValue("notes")
+	rec.Secret = r.PostFormValue("secret")
+	for _, t := range strings.Split(r.PostFormValue("tags"), ",") {
+		if t = strings.TrimSpace(t); t != "" {
+			rec.Tags = append(rec.Tags, t)
+		}
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(r.PostFormValue("rotation_days"))); err == nil {
+		rec.RotationPeriodDays = n
+	}
+	return rec
+}
+
+func formFromRequest(r *http.Request, action, label string) *formData {
+	return &formData{
+		Action: action, SubmitLabel: label, Types: recordTypes,
+		Title: r.PostFormValue("title"), Type: r.PostFormValue("type"),
+		Username: r.PostFormValue("username"), Host: r.PostFormValue("host"),
+		Tags: r.PostFormValue("tags"), Notes: r.PostFormValue("notes"),
+		RotationDays: r.PostFormValue("rotation_days"), Secret: r.PostFormValue("secret"),
+	}
+}
+
+func friendlyErr(err error) string {
+	if errors.Is(err, crypto.ErrSamePassword) {
+		return "новый пароль совпадает с другим паролём контура — выберите иной"
+	}
+	return err.Error()
+}
+
+func bytesEqual(a, b []byte) bool {
+	return subtle.ConstantTimeCompare(a, b) == 1
+}
+
+func zeroAll(bs ...[]byte) {
+	for _, b := range bs {
+		crypto.Zero(b)
+	}
+}
+
+func orDefault(s, def string) string {
+	if strings.TrimSpace(s) == "" {
+		return def
+	}
+	return s
+}

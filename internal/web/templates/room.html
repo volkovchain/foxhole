@@ -1,0 +1,62 @@
+{{define "title"}}{{.Room}}{{end}}
+{{define "head"}}<meta http-equiv="refresh" content="15">{{end}}
+{{define "content"}}
+<p class="crumb">
+  <a href="/chat">← Чат</a> · <strong>{{.Room}}</strong>
+  {{if .RoomNick}}<span class="muted small">как {{.RoomNick}}</span>{{end}}
+  <a href="/chat/room?account={{.AccountID}}&amp;room={{.Room}}" class="muted small">↻ обновить</a>
+</p>
+
+<div class="otr otr-off">
+  <p><strong>👥 Групповой чат</strong>
+    <form method="post" action="/chat/room/leave" class="inline">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <input type="hidden" name="account" value="{{.AccountID}}">
+      <input type="hidden" name="room" value="{{.Room}}">
+      <button type="submit" class="linkbtn danger">выйти из комнаты</button>
+    </form>
+  </p>
+  <p class="muted small">🔓 Сообщения НЕ шифруются E2E (OMEMO отложен) — их видит сервер комнаты.</p>
+
+  <p>Тема: {{if .Subject}}<strong>{{.Subject}}</strong>{{else}}<span class="muted">не задана</span>{{end}}</p>
+  <details>
+    <summary>Изменить тему</summary>
+    <form method="post" action="/chat/room/subject" class="newconv" autocomplete="off">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <input type="hidden" name="account" value="{{.AccountID}}">
+      <input type="hidden" name="room" value="{{.Room}}">
+      <input name="subject" placeholder="новая тема" required>
+      <button type="submit">Задать</button>
+    </form>
+  </details>
+
+  {{if .Occupants}}
+  <p class="muted small">Участники ({{len .Occupants}}):
+    {{range .Occupants}}<span class="tag{{if .Self}} ok{{end}}" title="{{.Affiliation}}/{{.Role}}">{{.Nick}}</span> {{end}}
+  </p>
+  {{else}}
+  <p class="muted small">Участники появятся после захода в комнату (нужно подключение по XMPP).</p>
+  {{end}}
+</div>
+
+<div class="thread">
+  {{range .RoomThread}}
+    <div class="msg {{if .Out}}out{{else}}in{{end}}">
+      <span class="nick">{{if .Nick}}{{.Nick}}{{else}}?{{end}}</span>
+      <span class="body">{{.Body}}</span>
+      <span class="muted small time">{{.Time.Format "15:04"}}</span>
+    </div>
+  {{else}}
+    <p class="muted">Сообщений пока нет. Напишите первым.</p>
+  {{end}}
+</div>
+
+<form method="post" action="/chat/room/send" class="compose" autocomplete="off">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="account" value="{{.AccountID}}">
+  <input type="hidden" name="room" value="{{.Room}}">
+  <input name="body" placeholder="Сообщение в комнату…" autofocus required>
+  <button type="submit">Отправить</button>
+</form>
+<p class="muted small">Страница обновляется автоматически каждые 15 с. Текст в поле при автообновлении не сохраняется.</p>
+{{end}}

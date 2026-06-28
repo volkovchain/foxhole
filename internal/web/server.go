@@ -1,0 +1,373 @@
+// Package web реализует web-UI Foxhole — однопользовательский сервис, рассчитанный на
+// публикацию как Tor hidden service и доступ из Tor Browser. UI без JavaScript (строгий CSP),
+// серверный рендеринг, сессия с idle-lock и stateful-backoff на вход. Вход duress-паролём
+// прозрачно уничтожает контур и подменяет его пустым (см. internal/contour).
+package web
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"net/http"
+	"sync"
+	"time"
+
+	"foxhole/internal/chat"
+	"foxhole/internal/chat/otr"
+	"foxhole/internal/contour"
+	"foxhole/internal/reminder"
+)
+
+const cookieName = "foxhole_session"
+
+// Config — настройки сервера.
+type Config struct {
+	Contour     *contour.Contour
+	IdleTimeout time.Duration
+	// Now переопределяет источник времени (для тестов). nil → time.Now.
+	Now func() time.Time
+	// ChatTransport — фабрика транспорта XMPP. nil → loopback (демо/тесты без сервера).
+	ChatTransport chat.TransportFactory
+	// EnableOTR оборачивает транспорт чата слоем E2E-шифрования OTRv3. Включается для
+	// реального XMPP; для loopback (эхо) бессмысленно и должно быть выключено.
+	EnableOTR bool
+	// RotationLead — насколько заранее предупреждать о «скоро-просроченных» записях сейфа.
+	// <=0 → 7 дней.
+	RotationLead time.Duration
+	// RotationRepeat — минимальный интервал между повторными напоминаниями об одной и той же
+	// записи (антиспам). <=0 → 24 часа.
+	RotationRepeat time.Duration
+	// RotationNotifyXMPP — помимо локальной записи в чат-тред «с собой» дублировать напоминание
+	// по XMPP на собственный JID (плейнтекст, в обход OTR — тело минимально, без секретов).
+	// По умолчанию false: напоминание остаётся только локально (не покидает контур).
+	RotationNotifyXMPP bool
+}
+
+// Server — однопользовательский web-сервер контура.
+type Server struct {
+	contour     *contour.Contour
+	idleTimeout time.Duration
+	now         func() time.Time
+	tpl         *templateSet
+	chatFactory chat.TransportFactory
+	enableOTR   bool
+
+	rotationLead   time.Duration
+	rotationRepeat time.Duration
+	rotationNotify bool
+
+	mu        sync.Mutex
+	sess      *contour.Session
+	engine    *chat.Engine
+	token     string // значение сессионной cookie
+	csrf      string
+	lastSeen  time.Time
+	failCount int
+	lockUntil time.Time
+	reminded  map[string]time.Time // ID записи сейфа → время последнего напоминания о ротации
+}
+
+// NewServer создаёт сервер. IdleTimeout<=0 → 15 минут.
+func NewServer(cfg Config) *Server {
+	now := cfg.Now
+	if now == nil {
+		now = time.Now
+	}
+	idle := cfg.IdleTimeout
+	if idle <= 0 {
+		idle = 15 * time.Minute
+	}
+	factory := cfg.ChatTransport
+	if factory == nil {
+		factory = chat.NewLoopbackTransport // демо/тесты без XMPP-сервера
+	}
+	lead := cfg.RotationLead
+	if lead <= 0 {
+		lead = 7 * 24 * time.Hour
+	}
+	repeat := cfg.RotationRepeat
+	if repeat <= 0 {
+		repeat = 24 * time.Hour
+	}
+	return &Server{
+		contour:        cfg.Contour,
+		idleTimeout:    idle,
+		now:            now,
+		tpl:            parseTemplates(),
+		chatFactory:    factory,
+		enableOTR:      cfg.EnableOTR,
+		rotationLead:   lead,
+		rotationRepeat: repeat,
+		rotationNotify: cfg.RotationNotifyXMPP,
+		reminded:       map[string]time.Time{},
+	}
+}
+
+// Handler возвращает корневой http.Handler с маршрутами и middleware безопасности.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /style.css", s.handleStyle)
+	mux.HandleFunc("GET /{$}", s.handleRoot)
+	mux.HandleFunc("POST /setup", s.handleSetup)
+	mux.HandleFunc("POST /login", s.handleLogin)
+	mux.HandleFunc("POST /logout", s.requireAuth(s.handleLogout))
+
+	mux.HandleFunc("GET /vault", s.requireAuth(s.handleList))
+	mux.HandleFunc("GET /vault/new", s.requireAuth(s.handleNewForm))
+	mux.HandleFunc("POST /vault/new", s.requireAuth(s.handleCreate))
+	mux.HandleFunc("GET /vault/{id}", s.requireAuth(s.handleView))
+	mux.HandleFunc("GET /vault/{id}/edit", s.requireAuth(s.handleEditForm))
+	mux.HandleFunc("POST /vault/{id}/edit", s.requireAuth(s.handleUpdate))
+	mux.HandleFunc("POST /vault/{id}/delete", s.requireAuth(s.handleDelete))
+	mux.HandleFunc("POST /vault/{id}/rotate", s.requireAuth(s.handleRotate))
+
+	mux.HandleFunc("GET /settings", s.requireAuth(s.handleSettings))
+	mux.HandleFunc("POST /settings/passwd", s.requireAuth(s.handlePasswd))
+	mux.HandleFunc("POST /settings/duress", s.requireAuth(s.handleSetDuress))
+
+	mux.HandleFunc("GET /chat", s.requireAuth(s.handleChat))
+	mux.HandleFunc("POST /chat/account", s.requireAuth(s.handleChatAddAccount))
+	mux.HandleFunc("POST /chat/account/delete", s.requireAuth(s.handleChatDeleteAccount))
+	mux.HandleFunc("POST /chat/connect", s.requireAuth(s.handleChatConnect))
+	mux.HandleFunc("POST /chat/disconnect", s.requireAuth(s.handleChatDisconnect))
+	mux.HandleFunc("GET /chat/thread", s.requireAuth(s.handleChatThread))
+	mux.HandleFunc("POST /chat/send", s.requireAuth(s.handleChatSend))
+	mux.HandleFunc("POST /chat/start", s.requireAuth(s.handleChatStart))
+	mux.HandleFunc("POST /chat/otr/start", s.requireAuth(s.handleChatOTRStart))
+	mux.HandleFunc("POST /chat/otr/end", s.requireAuth(s.handleChatOTREnd))
+	mux.HandleFunc("POST /chat/otr/smp/start", s.requireAuth(s.handleChatSMPStart))
+	mux.HandleFunc("POST /chat/otr/smp/answer", s.requireAuth(s.handleChatSMPAnswer))
+	mux.HandleFunc("POST /chat/otr/smp/abort", s.requireAuth(s.handleChatSMPAbort))
+	mux.HandleFunc("POST /chat/contact/add", s.requireAuth(s.handleChatContactAdd))
+	mux.HandleFunc("POST /chat/contact/remove", s.requireAuth(s.handleChatContactRemove))
+	mux.HandleFunc("POST /chat/contact/approve", s.requireAuth(s.handleChatContactApprove))
+	mux.HandleFunc("POST /chat/contact/deny", s.requireAuth(s.handleChatContactDeny))
+
+	mux.HandleFunc("GET /chat/room", s.requireAuth(s.handleChatRoom))
+	mux.HandleFunc("POST /chat/room/join", s.requireAuth(s.handleChatRoomJoin))
+	mux.HandleFunc("POST /chat/room/leave", s.requireAuth(s.handleChatRoomLeave))
+	mux.HandleFunc("POST /chat/room/send", s.requireAuth(s.handleChatRoomSend))
+	mux.HandleFunc("POST /chat/room/subject", s.requireAuth(s.handleChatRoomSubject))
+
+	return s.securityHeaders(mux)
+}
+
+// MaybeLock закрывает сессию, если истёк idle-timeout. Вызывается фоновым тикером демона.
+func (s *Server) MaybeLock() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sess != nil && s.now().Sub(s.lastSeen) > s.idleTimeout {
+		s.lockLocked()
+	}
+}
+
+// Lock немедленно закрывает сессию (например, при остановке демона).
+func (s *Server) Lock() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lockLocked()
+}
+
+// CheckRotations ищет в сейфе просроченные/скоро-просроченные записи и, если есть новые (с учётом
+// антиспам-интервала RotationRepeat), пишет напоминание в чат-тред «с собой» и — при включённом
+// RotationNotifyXMPP — дублирует его по XMPP на собственный JID. Вызывается фоновым тикером демона.
+//
+// Работает только при разблокированной сессии С ПОДКЛЮЧЁННОЙ учёткой: пока контур заблокирован,
+// DEK недоступен и сейф не прочитать в принципе; без активной учётки некому слать и не на чей
+// JID записывать тред. Это осознанное ограничение — напоминания приходят, пока владелец на связи.
+func (s *Server) CheckRotations() {
+	s.mu.Lock()
+	if s.sess == nil || s.engine == nil {
+		s.mu.Unlock()
+		return
+	}
+	accID, state, _ := s.engine.Status()
+	if state != chat.Connected {
+		s.mu.Unlock()
+		return
+	}
+	acc, ok := s.sess.Chat().FindAccount(accID)
+	if !ok {
+		s.mu.Unlock()
+		return
+	}
+	now := s.now()
+	items := reminder.Select(s.sess.Vault().List(), now, s.rotationLead)
+	fresh := items[:0:0]
+	for _, it := range items {
+		if last, seen := s.reminded[it.ID]; seen && now.Sub(last) < s.rotationRepeat {
+			continue // об этой записи недавно уже напоминали
+		}
+		fresh = append(fresh, it)
+	}
+	if len(fresh) == 0 {
+		s.mu.Unlock()
+		return
+	}
+	body := reminder.Format(fresh)
+	// Локально — всегда: напоминание появляется как входящее в треде «с собой» (под DEK,
+	// видно в web-UI, попадает под duress crypto-erase вместе со всем chat.dat).
+	_, _ = s.sess.Chat().AppendIncoming(accID, acc.JID, body, now)
+	for _, it := range fresh {
+		s.reminded[it.ID] = now
+	}
+	eng := s.engine
+	notify := s.rotationNotify
+	s.mu.Unlock()
+
+	// Сетевой путь — опционально и ВНЕ s.mu (NotifySelf делает сетевой round-trip, держать под
+	// общим мьютексом нельзя). Плейнтекст в обход OTR; тело уже минимально (только названия).
+	if notify {
+		_ = eng.NotifySelf(accID, body)
+	}
+}
+
+// --- middleware ---
+
+func (s *Server) securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		// default-src 'none' запрещает в т.ч. любой JavaScript; стили — только свои.
+		h.Set("Content-Security-Policy",
+			"default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Cache-Control", "no-store")
+		h.Set("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// requireAuth гейтит хендлер: валидная сессия + CSRF на POST.
+func (s *Server) requireAuth(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.sessionValid(r) {
+			redirect(w, r, "/")
+			return
+		}
+		if r.Method == http.MethodPost && !s.checkCSRF(r) {
+			http.Error(w, "недействительный CSRF-токен", http.StatusForbidden)
+			return
+		}
+		h(w, r)
+	}
+}
+
+// sessionValid проверяет cookie и idle-timeout; при успехе обновляет lastSeen.
+func (s *Server) sessionValid(r *http.Request) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sess == nil {
+		return false
+	}
+	if s.now().Sub(s.lastSeen) > s.idleTimeout {
+		s.lockLocked()
+		return false
+	}
+	c, err := r.Cookie(cookieName)
+	if err != nil || subtle.ConstantTimeCompare([]byte(c.Value), []byte(s.token)) != 1 {
+		return false
+	}
+	s.lastSeen = s.now()
+	return true
+}
+
+func (s *Server) checkCSRF(r *http.Request) bool {
+	s.mu.Lock()
+	want := s.csrf
+	s.mu.Unlock()
+	got := r.PostFormValue("csrf")
+	return want != "" && subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
+}
+
+// --- управление сессией (требует удержания s.mu, кроме отмеченных) ---
+
+// establishLocked заменяет текущую сессию новой и выставляет токены. Держит s.mu.
+func (s *Server) establishLocked(sess *contour.Session) {
+	if s.engine != nil {
+		s.engine.Disconnect() // дождаться горутин до закрытия старой сессии (DEK)
+		s.engine = nil
+	}
+	if s.sess != nil {
+		s.sess.Close()
+	}
+	s.sess = sess
+	factory := s.chatFactory
+	if s.enableOTR {
+		// OTR-ключ учётки хранится в chat.Store сессии (под DEK → под duress crypto-erase).
+		factory = otr.Factory(factory, sess.Chat())
+	}
+	s.engine = chat.NewEngine(sess.Chat(), factory)
+	s.token = randToken()
+	s.csrf = randToken()
+	s.lastSeen = s.now()
+	s.failCount = 0
+	s.lockUntil = time.Time{}
+	s.reminded = map[string]time.Time{} // новая сессия — напоминания считаются заново
+}
+
+func (s *Server) lockLocked() {
+	// Сначала разрываем XMPP и дожидаемся горутин — только потом затираем DEK сессии,
+	// иначе движок мог бы обратиться к освобождённому DEK (см. chat.Engine.Disconnect).
+	if s.engine != nil {
+		s.engine.Disconnect()
+		s.engine = nil
+	}
+	if s.sess != nil {
+		s.sess.Close()
+		s.sess = nil
+	}
+	s.token = ""
+	s.csrf = ""
+	s.reminded = map[string]time.Time{}
+}
+
+// currentEngine возвращает активный движок чата (или nil, если сессия закрыта).
+func (s *Server) currentEngine() *chat.Engine {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.engine
+}
+
+// withSession выполняет fn с живой сессией и текущим CSRF-токеном под s.mu. Если сессии
+// нет — редиректит на корень. Удержание s.mu на время запроса сериализует работу с vault
+// и его DEK относительно idle-lock (single-owner, конкуренция низкая).
+func (s *Server) withSession(w http.ResponseWriter, r *http.Request, fn func(*contour.Session, string)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sess == nil {
+		redirect(w, r, "/")
+		return
+	}
+	fn(s.sess, s.csrf)
+}
+
+// --- helpers ---
+
+func (s *Server) html(w http.ResponseWriter, page string, data viewData) {
+	if data.Now.IsZero() {
+		data.Now = s.now()
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := s.tpl.render(w, page, data); err != nil {
+		http.Error(w, "ошибка рендеринга", http.StatusInternalServerError)
+	}
+}
+
+func (s *Server) handleStyle(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	w.Write(styleCSS)
+}
+
+func redirect(w http.ResponseWriter, r *http.Request, to string) {
+	http.Redirect(w, r, to, http.StatusSeeOther)
+}
+
+func randToken() string {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		panic("crypto/rand failed: " + err.Error())
+	}
+	return hex.EncodeToString(b)
+}

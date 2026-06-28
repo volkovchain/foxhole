@@ -1,0 +1,52 @@
+# systemd-юнит для foxholed с песочницей. Установка: /etc/systemd/system/foxholed.service
+# См. deploy/README.md (пользователь, каталог, swap/гибернация, FDE).
+
+[Unit]
+Description=Foxhole daemon (encrypted contour web UI behind Tor)
+After=network.target tor.service
+Wants=tor.service
+
+[Service]
+Type=simple
+User=foxhole
+Group=foxhole
+Environment=FOXHOLE_DIR=/var/lib/foxhole
+ExecStart=/usr/local/bin/foxholed -addr 127.0.0.1:8765 -idle 15m
+Restart=on-failure
+RestartSec=2
+
+# --- mlock для защищённой памяти (memguard держит DEK/ключи в незасвопливаемых страницах) ---
+AmbientCapabilities=CAP_IPC_LOCK
+LimitMEMLOCK=infinity
+
+# --- Песочница ---
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/foxhole
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+# --- Сеть: только loopback (демон и так слушает 127.0.0.1; это второй рубеж).
+# Достаточно для приёма соединений от локального Tor и для исходящих к Tor SOCKS (M3+).
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressAllow=localhost
+IPAddressDeny=any
+
+[Install]
+WantedBy=multi-user.target

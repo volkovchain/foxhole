@@ -1,0 +1,88 @@
+{{define "title"}}{{.Peer}}{{end}}
+{{define "head"}}<meta http-equiv="refresh" content="15">{{end}}
+{{define "content"}}
+<p class="crumb">
+  <a href="/chat">← Чат</a> · <strong>{{.Peer}}</strong>
+  <a href="/chat/thread?account={{.AccountID}}&amp;peer={{.Peer}}" class="muted small">↻ обновить</a>
+</p>
+
+{{if .Security.Supported}}
+  <div class="otr {{if .Security.Active}}otr-on{{else}}otr-off{{end}}">
+    {{if .Security.Active}}
+      <p><strong>🔒 Зашифровано (OTR)</strong>
+        <form method="post" action="/chat/otr/end" class="inline">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <input type="hidden" name="account" value="{{.AccountID}}">
+          <input type="hidden" name="peer" value="{{.Peer}}">
+          <button type="submit" class="linkbtn">завершить шифрование</button>
+        </form>
+      </p>
+      <p class="muted small">Отпечаток собеседника: <code>{{fpr .Security.TheirFingerprint}}</code></p>
+
+      {{/* SMP — верификация личности собеседника общим секретом */}}
+      {{if .Security.Verified}}
+        <p><strong>✓ Личность подтверждена (SMP)</strong></p>
+      {{else if .Security.NeedSecret}}
+        <p>Собеседник запросил проверку личности (SMP).{{if .Security.SMPQuestion}} Вопрос: «{{.Security.SMPQuestion}}»{{end}}</p>
+        <form method="post" action="/chat/otr/smp/answer" class="newconv" autocomplete="off">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <input type="hidden" name="account" value="{{.AccountID}}">
+          <input type="hidden" name="peer" value="{{.Peer}}">
+          <input type="password" name="secret" placeholder="общий секрет / ответ" required>
+          <button type="submit">Ответить</button>
+        </form>
+      {{else if .Security.Verifying}}
+        <p class="muted small">Проверка личности (SMP) идёт…</p>
+      {{else}}
+        {{if .Security.VerifyFailed}}<p><strong>✗ Проверка личности не пройдена.</strong> Попробуйте ещё раз.</p>{{end}}
+        <details>
+          <summary>Подтвердить личность (SMP)</summary>
+          <form method="post" action="/chat/otr/smp/start" class="newconv" autocomplete="off">
+            <input type="hidden" name="csrf" value="{{.CSRF}}">
+            <input type="hidden" name="account" value="{{.AccountID}}">
+            <input type="hidden" name="peer" value="{{.Peer}}">
+            <input name="question" placeholder="вопрос (опц.)">
+            <input type="password" name="secret" placeholder="общий секрет" required>
+            <button type="submit">Проверить</button>
+          </form>
+        </details>
+        <p class="muted small">Сверьте личность: задайте общий секрет (или вопрос с ответом),
+          известный только вам двоим. Совпадёт — без чтения отпечатков вслух.</p>
+      {{end}}
+    {{else}}
+      <p><strong>🔓 Без шифрования</strong>
+        <form method="post" action="/chat/otr/start" class="inline">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <input type="hidden" name="account" value="{{.AccountID}}">
+          <input type="hidden" name="peer" value="{{.Peer}}">
+          <button type="submit">начать шифрование (OTR)</button>
+        </form>
+      </p>
+      <p class="muted small">Сообщения не отправляются открытым текстом: первое сообщение само инициирует OTR.</p>
+    {{end}}
+    <p class="muted small">Наш отпечаток: <code>{{fpr .Security.OurFingerprint}}</code></p>
+  </div>
+{{else}}
+  <p class="muted small otr">E2E-шифрование недоступно (учётка не подключена либо демо-loopback).</p>
+{{end}}
+
+<div class="thread">
+  {{range .Thread}}
+    <div class="msg {{if .Out}}out{{else}}in{{end}}">
+      <span class="body">{{.Body}}</span>
+      <span class="muted small time">{{.Time.Format "15:04"}}</span>
+    </div>
+  {{else}}
+    <p class="muted">Сообщений пока нет. Напишите первым.</p>
+  {{end}}
+</div>
+
+<form method="post" action="/chat/send" class="compose" autocomplete="off">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="account" value="{{.AccountID}}">
+  <input type="hidden" name="peer" value="{{.Peer}}">
+  <input name="body" placeholder="Сообщение…" autofocus required>
+  <button type="submit">Отправить</button>
+</form>
+<p class="muted small">Страница обновляется автоматически каждые 15 с. Текст в поле при автообновлении не сохраняется.</p>
+{{end}}

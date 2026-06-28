@@ -1,0 +1,133 @@
+package web
+
+import (
+	"embed"
+	"html/template"
+	"io"
+	"strings"
+	"time"
+
+	"foxhole/internal/chat"
+	"foxhole/internal/vault"
+)
+
+// tplFuncs — функции, доступные в шаблонах.
+var tplFuncs = template.FuncMap{
+	"fpr": formatFingerprint,
+}
+
+// formatFingerprint форматирует hex-отпечаток OTR в верхнем регистре блоками по 8 символов
+// для удобной сверки вслух/глазами.
+func formatFingerprint(hexFP string) string {
+	s := strings.ToUpper(hexFP)
+	var b strings.Builder
+	for i := 0; i < len(s); i += 8 {
+		if i > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString(s[i:min(i+8, len(s))])
+	}
+	return b.String()
+}
+
+//go:embed templates/*.html
+var tplFS embed.FS
+
+//go:embed static/style.css
+var styleCSS []byte
+
+// recordTypes — допустимые типы записей для выпадающего списка формы.
+var recordTypes = []string{
+	string(vault.TypePassword),
+	string(vault.TypeSSHKey),
+	string(vault.TypeAPIToken),
+	string(vault.TypeNote),
+}
+
+type templateSet struct {
+	pages map[string]*template.Template
+}
+
+func parseTemplates() *templateSet {
+	pages := map[string]*template.Template{}
+	for _, name := range []string{"login", "setup", "list", "view", "form", "settings", "chat", "thread", "room"} {
+		pages[name] = template.Must(template.New(name).Funcs(tplFuncs).ParseFS(tplFS,
+			"templates/layout.html", "templates/"+name+".html"))
+	}
+	return &templateSet{pages: pages}
+}
+
+func (t *templateSet) render(w io.Writer, page string, data any) error {
+	return t.pages[page].ExecuteTemplate(w, "layout", data)
+}
+
+// viewData — единая модель данных для шаблонов.
+type viewData struct {
+	Authed  bool
+	CSRF    string
+	Error   string
+	Flash   string
+	Now     time.Time
+	Records []recordRow
+	Rec     *recordView
+	Form    *formData
+
+	// фильтр сейфа
+	Query   string   // свободный поисковый запрос
+	Tag     string   // активный фильтр по тегу
+	AllTags []string // все теги контура (для панели фильтра)
+
+	// чат
+	Accounts      []chat.Account
+	ActiveAccount string
+	ConnStatus    string
+	Conversations []chat.Conversation
+	Thread        []chat.Message
+	Peer          string
+	AccountID     string
+	Security      chat.SecurityState
+	Contacts      []chat.Contact
+	Pending       []string
+
+	// групповые чаты (MUC)
+	Rooms      []chat.RoomConversation
+	RoomThread []chat.Message
+	Room       string // bare JID комнаты
+	RoomNick   string // наш ник в комнате
+	Occupants  []chat.Occupant
+	Subject    string
+}
+
+// recordRow — строка списка.
+type recordRow struct {
+	ID       string
+	Title    string
+	Type     vault.RecordType
+	Username string
+	Tags     []string
+	Overdue  bool
+	NextDue  string
+}
+
+// recordView — карточка записи.
+type recordView struct {
+	vault.Record
+	Overdue bool
+	NextDue string
+}
+
+// formData — данные формы создания/редактирования.
+type formData struct {
+	Action       string
+	SubmitLabel  string
+	Types        []string
+	ID           string
+	Title        string
+	Type         string
+	Username     string
+	Host         string
+	Tags         string
+	Notes        string
+	RotationDays string
+	Secret       string
+}

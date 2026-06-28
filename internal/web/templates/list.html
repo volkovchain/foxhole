@@ -1,0 +1,50 @@
+{{define "title"}}Сейф{{end}}
+{{define "content"}}
+<h1>Доступы</h1>
+
+{{if and (not .Records) (eq .Query "") (eq .Tag "")}}
+  <p class="muted">Контур пуст. <a href="/vault/new">Добавить первый доступ →</a></p>
+{{else}}
+
+<form method="get" action="/vault" class="search" role="search">
+  <input type="search" name="q" value="{{.Query}}" placeholder="Поиск: название, логин, хост, тег, заметка…" autofocus>
+  {{if .Tag}}<input type="hidden" name="tag" value="{{.Tag}}">{{end}}
+  <button type="submit">Искать</button>
+  {{if or .Query .Tag}}<a class="btn ghost" href="/vault">Сбросить</a>{{end}}
+</form>
+
+{{if .AllTags}}
+<p class="tagbar">
+  {{range .AllTags}}<a href="/vault?tag={{.}}" class="tag{{if eq . $.Tag}} active{{end}}">{{.}}</a>{{end}}
+</p>
+{{end}}
+
+{{if or .Query .Tag}}
+<p class="muted small">Фильтр: {{if .Query}}«{{.Query}}»{{end}}{{if and .Query .Tag}} + {{end}}{{if .Tag}}тег «{{.Tag}}»{{end}} · <a href="/vault">очистить</a></p>
+{{end}}
+
+{{if .Records}}
+<table class="list">
+  <thead><tr><th>Название</th><th>Тип</th><th>Логин</th><th>Теги</th><th>Ротация</th></tr></thead>
+  <tbody>
+  {{range .Records}}
+    <tr>
+      <td><a href="/vault/{{.ID}}">{{.Title}}</a></td>
+      <td><span class="tag">{{.Type}}</span></td>
+      <td>{{.Username}}</td>
+      <td class="tags">{{range .Tags}}<a href="/vault?tag={{.}}" class="tag">{{.}}</a> {{end}}</td>
+      <td>
+        {{if .Overdue}}<span class="warn">⚠ просрочена</span>
+        {{else if .NextDue}}<span class="muted small">до {{.NextDue}}</span>
+        {{else}}<span class="muted small">—</span>{{end}}
+      </td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}
+  <p class="muted">Ничего не найдено. <a href="/vault">Сбросить фильтр →</a></p>
+{{end}}
+
+{{end}}
+{{end}}

@@ -1,0 +1,25 @@
+{{define "title"}}Настройки{{end}}
+{{define "content"}}
+<h1>Настройки</h1>
+
+<section class="card narrow">
+  <h2>Сменить пароль входа</h2>
+  <form method="post" action="/settings/passwd" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Новый пароль<input type="password" name="new" required autocomplete="off"></label>
+    <label>Повтор<input type="password" name="new_confirm" required autocomplete="off"></label>
+    <button type="submit">Сменить</button>
+  </form>
+</section>
+
+<section class="card narrow">
+  <h2>Сменить duress-пароль</h2>
+  <p class="muted small">Пароль уничтожения под принуждением. Должен отличаться от пароля входа.</p>
+  <form method="post" action="/settings/duress" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Новый duress-пароль<input type="password" name="new" required autocomplete="off"></label>
+    <label>Повтор<input type="password" name="new_confirm" required autocomplete="off"></label>
+    <button type="submit">Сменить</button>
+  </form>
+</section>
+{{end}}

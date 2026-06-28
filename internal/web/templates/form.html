@@ -1,0 +1,21 @@
+{{define "title"}}{{.Form.SubmitLabel}}{{end}}
+{{define "content"}}
+<p class="crumb"><a href="/vault">← Сейф</a></p>
+<h1>{{.Form.SubmitLabel}}</h1>
+<form method="post" action="{{.Form.Action}}" class="card" autocomplete="off">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <label>Название<input type="text" name="title" value="{{.Form.Title}}" required></label>
+  <label>Тип
+    <select name="type">
+      {{range .Form.Types}}<option value="{{.}}"{{if eq . $.Form.Type}} selected{{end}}>{{.}}</option>{{end}}
+    </select>
+  </label>
+  <label>Логин<input type="text" name="username" value="{{.Form.Username}}" autocomplete="off"></label>
+  <label>Хост/URL<input type="text" name="host" value="{{.Form.Host}}"></label>
+  <label>Теги (через запятую)<input type="text" name="tags" value="{{.Form.Tags}}"></label>
+  <label>Заметки<textarea name="notes" rows="3">{{.Form.Notes}}</textarea></label>
+  <label>Период ротации, дней (0 = нет)<input type="number" name="rotation_days" min="0" value="{{.Form.RotationDays}}"></label>
+  <label>Секрет<input type="text" name="secret" value="{{.Form.Secret}}" autocomplete="off" required></label>
+  <button type="submit">{{.Form.SubmitLabel}}</button>
+</form>
+{{end}}

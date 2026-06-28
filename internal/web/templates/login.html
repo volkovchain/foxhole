@@ -1,0 +1,13 @@
+{{define "title"}}Вход{{end}}
+{{define "content"}}
+<section class="card narrow">
+  <h1>Вход в контур</h1>
+  <form method="post" action="/login" autocomplete="off">
+    <label>Пароль
+      <input type="password" name="password" autofocus autocomplete="off" required>
+    </label>
+    <button type="submit">Открыть</button>
+  </form>
+  <p class="muted small">Пароль входа открывает контур. Duress-пароль уничтожает его без предупреждения.</p>
+</section>
+{{end}}
