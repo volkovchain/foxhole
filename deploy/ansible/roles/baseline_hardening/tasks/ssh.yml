@@ -1,0 +1,44 @@
+---
+- name: Проверить наличие drop-in каталога sshd_config.d
+  ansible.builtin.stat:
+    path: /etc/ssh/sshd_config.d
+  register: foxhole_sshd_dropin_dir
+
+- name: Гарантировать Include drop-in в основном sshd_config
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    line: "Include /etc/ssh/sshd_config.d/*.conf"
+    insertbefore: BOF
+    state: present
+    validate: /usr/sbin/sshd -t -f %s
+  when: not foxhole_sshd_dropin_dir.stat.exists
+
+- name: Создать drop-in каталог sshd_config.d
+  ansible.builtin.file:
+    path: /etc/ssh/sshd_config.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Drop-in хардненга sshd (ключи, без root, современные алгоритмы)
+  ansible.builtin.template:
+    src: sshd_hardening.conf.j2
+    dest: /etc/ssh/sshd_config.d/00-foxhole-hardening.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload sshd
+
+- name: Установить публичный SSH-ключ владельца (если задан)
+  ansible.posix.authorized_key:
+    user: "{{ admin_user }}"
+    key: "{{ admin_ssh_pubkey }}"
+    state: present
+    exclusive: false
+  when: admin_ssh_pubkey | length > 0
+
+- name: Валидировать итоговую конфигурацию sshd
+  ansible.builtin.command: /usr/sbin/sshd -t
+  changed_when: false
+  check_mode: false

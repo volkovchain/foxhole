@@ -1,0 +1,28 @@
+---
+# Параметры ядра через drop-in /etc/default/grub.d (источается grub-mkconfig на Debian/Ubuntu):
+# zswap.enabled=0 — нет компрессированного своп-кэша в RAM; apparmor=1 security=apparmor —
+# AppArmor enforcing с загрузки. Требует update-grub + перезагрузку.
+- name: Каталог /etc/default/grub.d
+  ansible.builtin.file:
+    path: /etc/default/grub.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: GRUB cmdline хардненг (zswap off; AppArmor at boot)
+  ansible.builtin.copy:
+    dest: /etc/default/grub.d/99-foxhole.cfg
+    content: |
+      # Управляется Ansible (foxhole). Применяется после update-grub + перезагрузки.
+      GRUB_CMDLINE_LINUX="${GRUB_CMDLINE_LINUX:-} {{ baseline_grub_cmdline }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Update grub
+
+- name: Напомнить про перезагрузку для применения параметров ядра
+  ansible.builtin.debug:
+    msg: >-
+      Параметры ядра обновлены ({{ baseline_grub_cmdline }}). Для применения (zswap off,
+      AppArmor enforcing с загрузки) нужна ПЕРЕЗАГРУЗКА хоста в удобное окно.

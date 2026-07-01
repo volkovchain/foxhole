@@ -1,0 +1,9 @@
+---
+- name: Blacklist редких модулей ядра (протоколы/USB-хранилища)
+  ansible.builtin.template:
+    src: modprobe-blacklist.conf.j2
+    dest: /etc/modprobe.d/foxhole-blacklist.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Update initramfs

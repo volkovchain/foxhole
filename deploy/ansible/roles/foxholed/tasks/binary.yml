@@ -1,0 +1,44 @@
+---
+- name: Проверить наличие собранного бинаря на контроллере
+  ansible.builtin.stat:
+    path: "{{ role_path }}/files/foxholed"
+  delegate_to: localhost
+  become: false
+  run_once: true
+  register: foxhole_bin_local
+
+- name: Отказать, если бинарь не собран
+  ansible.builtin.assert:
+    that:
+      - foxhole_bin_local.stat.exists
+    fail_msg: >-
+      roles/foxholed/files/foxholed отсутствует. Соберите статический бинарь на билдере
+      (вне сервера): scripts/build-foxholed.sh (CGO_ENABLED=0). См. deploy/ansible/README.md.
+
+- name: Проверить наличие foxholed.sha256
+  ansible.builtin.stat:
+    path: "{{ role_path }}/files/foxholed.sha256"
+  delegate_to: localhost
+  become: false
+  run_once: true
+  register: foxhole_sha_file
+
+- name: Сверить контрольную сумму бинаря (целостность сборки)
+  ansible.builtin.command:
+    cmd: sha256sum -c foxholed.sha256
+    chdir: "{{ role_path }}/files"
+  delegate_to: localhost
+  become: false
+  run_once: true
+  changed_when: false
+  check_mode: false
+  when: foxhole_sha_file.stat.exists
+
+- name: Доставить бинарь foxholed на сервер
+  ansible.builtin.copy:
+    src: foxholed
+    dest: "{{ foxhole_bin_path }}"
+    owner: root
+    group: root
+    mode: "0755"
+  notify: Restart foxholed

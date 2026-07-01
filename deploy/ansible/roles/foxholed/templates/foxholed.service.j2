@@ -1,0 +1,66 @@
+# {{ ansible_managed }}
+# Foxhole daemon. Слушает ТОЛЬКО loopback; публикуется через Tor (роль tor_onion).
+# Песочница рассчитана на модель угроз docs/02: защита RAM-ключей (mlock), запрет egress
+# мимо Tor, запрет привилегий/записи в систему.
+[Unit]
+Description=Foxhole daemon (encrypted contour web UI behind Tor)
+After=network-online.target tor@default.service
+# Wants (не Requires): рестарт Tor не должен каскадно ронять foxholed. foxholed обслуживает
+# loopback и без Tor; SOCKS нужен лишь для XMPP после разблокировки (Restart=on-failure подхватит).
+Wants=network-online.target tor@default.service
+
+[Service]
+Type=simple
+User={{ foxhole_user }}
+Group={{ foxhole_group }}
+Environment=FOXHOLE_DIR={{ foxhole_data_dir }}
+ExecStart={{ foxhole_bin_path }} -addr {{ foxhole_listen_host }}:{{ foxhole_listen_port }} -idle {{ foxhole_idle }} -rotation-lead {{ foxhole_rotation_lead }}{% if foxhole_transport == 'xmpp' %} -transport xmpp -tor-socks {{ tor_socks_host }}:{{ tor_socks_port }}{% endif %}{% if foxhole_rotation_notify_xmpp %} -rotation-notify-xmpp{% endif %}
+
+Restart=on-failure
+RestartSec=2
+
+# --- mlock для защищённой памяти (memguard держит DEK/ключи в незасвопливаемых страницах) ---
+CapabilityBoundingSet=CAP_IPC_LOCK
+AmbientCapabilities=CAP_IPC_LOCK
+LimitMEMLOCK=infinity
+# Core dumps демона запрещены (ключи в RAM).
+LimitCORE=0
+
+# --- Песочница ---
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths={{ foxhole_data_dir }}
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateMounts=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+{% if foxholed_mdwe %}
+MemoryDenyWriteExecute=yes
+{% endif %}
+RemoveIPC=yes
+UMask=0077
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @mount @swap @reboot @raw-io @obsolete @debug @module @clock @cpu-emulation
+
+# --- Сеть: только loopback. Демон принимает соединения от локального Tor и ходит
+#     исходящими только к Tor SOCKS на 127.0.0.1. Никакого clearnet. ---
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressAllow=localhost
+IPAddressDeny=any
+
+[Install]
+WantedBy=multi-user.target

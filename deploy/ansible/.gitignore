@@ -1,0 +1,24 @@
+# Секреты и материалы, которые НИКОГДА не коммитим в открытом виде.
+
+# Расшифрованный vault (только vault.yml.example коммитим)
+inventory/group_vars/all/vault.yml
+
+# Vault-пароли
+*.vault-pass
+.vault_pass
+vault_pass*
+
+# Выгружаемые владельцу материалы: client-auth приватные ключи, onion-адреса, age-файлы
+out/
+
+# Любые случайно оказавшиеся плейнтекст-ключи onion (зашифрованные .vault — можно коммитить)
+*.plain
+onion/*.plaintext
+hs_ed25519_secret_key
+!roles/tor_onion/files/onion/hs_ed25519_secret_key   # этот — ansible-vault-зашифрован, можно
+
+# Доставляемый бинарь (это артефакт сборки, не исходник; кладёт build-foxholed.sh)
+roles/foxholed/files/foxholed
+
+# Python venv для ansible-lint (если создаётся локально)
+.venv/

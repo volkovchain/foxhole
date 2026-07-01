@@ -1,0 +1,8 @@
+# {{ ansible_managed }}
+# Официальный репозиторий Tor Project (свежий tor, не устаревший дистрибутивный).
+X-Repolib-Name: Tor Project
+Types: deb deb-src
+URIs: https://deb.torproject.org/torproject.org
+Suites: {{ ansible_facts['distribution_release'] }}
+Components: main
+Signed-By: {{ tor_signing_key_path }}

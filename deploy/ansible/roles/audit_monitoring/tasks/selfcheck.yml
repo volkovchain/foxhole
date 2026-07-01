@@ -1,0 +1,100 @@
+---
+# Пост-деплой проверки ключевых инвариантов модели угроз. Команды read-only.
+# Runtime-проверки (запущенные сервисы) пропускаются в --check (там сервисы могли не стартовать).
+- name: Доставить standalone-скрипт самопроверки владельцу
+  ansible.builtin.template:
+    src: foxhole-selfcheck.sh.j2
+    dest: /usr/local/sbin/foxhole-selfcheck
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Собрать список слушающих TCP-сокетов
+  ansible.builtin.command: ss -H -ltnp
+  register: foxhole_listen
+  changed_when: false
+  check_mode: false
+
+- name: Показать все нелокальные листенеры (для ручного обзора)
+  ansible.builtin.debug:
+    msg: >-
+      Нелокальные TCP-листенеры (ожидается: только sshd:22 в bootstrap-фазе, иначе пусто):
+      {{ foxhole_listen.stdout_lines | select('search', '0.0.0.0:|\\[::\\]:|\\*:') | list }}
+
+- name: Проверить swap (должен быть пуст)
+  ansible.builtin.command: swapon --noheadings --show=NAME
+  register: foxhole_swap
+  changed_when: false
+  check_mode: false
+
+- name: Проверить AppArmor (активен)
+  ansible.builtin.command: aa-status --enabled
+  register: foxhole_aa
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Проверить таблицу nftables
+  ansible.builtin.command: nft list table inet foxhole
+  register: foxhole_nft
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Проверить ptrace_scope
+  ansible.builtin.command: sysctl -n kernel.yama.ptrace_scope
+  register: foxhole_ptrace
+  changed_when: false
+  check_mode: false
+
+- name: Собрать факты о сервисах
+  ansible.builtin.service_facts:
+
+- name: ASSERT — инварианты безопасности
+  ansible.builtin.assert:
+    that:
+      - ('127.0.0.1:' ~ foxhole_listen_port) in foxhole_listen.stdout
+      - ('0.0.0.0:' ~ foxhole_listen_port) not in foxhole_listen.stdout
+      - ('[::]:' ~ foxhole_listen_port) not in foxhole_listen.stdout
+      - foxhole_swap.stdout | trim | length == 0
+      - foxhole_aa.rc == 0
+      - foxhole_nft.rc == 0
+      - foxhole_ptrace.stdout | trim == '2'
+      - ansible_facts.services.get('tor@default.service', {}).get('state', '') == 'running'
+      - ansible_facts.services.get('foxholed.service', {}).get('state', '') == 'running'
+    fail_msg: >-
+      Self-check НЕ пройден. Проверьте: foxholed слушает только 127.0.0.1:{{ foxhole_listen_port }};
+      swap пуст; AppArmor активен; таблица nftables inet foxhole есть; ptrace_scope=2;
+      tor@default и foxholed активны. Детали — в зарегистрированных фактах выше.
+    success_msg: "Self-check пройден: loopback-only, swap off, AppArmor on, nftables on, tor+foxholed активны."
+  when: not ansible_check_mode
+
+- name: Проверить публикацию onion hostname (foxhole)
+  ansible.builtin.stat:
+    path: "{{ onion_hs_dir }}/hostname"
+  register: foxhole_onion_hn
+
+- name: ASSERT — foxhole onion опубликован
+  ansible.builtin.assert:
+    that:
+      - foxhole_onion_hn.stat.exists
+    fail_msg: "Нет {{ onion_hs_dir }}/hostname — onion foxhole не опубликован."
+  when: not ansible_check_mode
+
+- name: Проверить client-auth на SSH-onion
+  ansible.builtin.stat:
+    path: "{{ ssh_hs_dir }}/authorized_clients/owner.auth"
+  register: foxhole_ssh_authfile
+  when: ssh_onion_enabled | bool
+
+- name: ASSERT — при закрытом clearnet SSH-onion защищён client-auth
+  ansible.builtin.assert:
+    that:
+      - (foxhole_ssh_authfile.stat.exists | default(false)) or not (ssh_onion_client_auth | bool)
+    fail_msg: >-
+      lockdown_clearnet_ssh=true, но на SSH-onion нет client-auth
+      ({{ ssh_hs_dir }}/authorized_clients/owner.auth). Админ-доступ без сетевого второго фактора.
+  when:
+    - not ansible_check_mode
+    - lockdown_clearnet_ssh | bool
+    - ssh_onion_enabled | bool

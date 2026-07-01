@@ -1,0 +1,53 @@
+---
+- name: Убедиться, что ОС — Debian/Ubuntu (роли рассчитаны на apt/AppArmor)
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['os_family'] == 'Debian'
+    fail_msg: >-
+      Плейбук рассчитан на Debian 12 / Ubuntu 24.04 (выбор владельца).
+      Текущая ОС: {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}.
+    success_msg: "ОС {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }} — поддерживается."
+
+- name: Пакеты (установить нужное, удалить лишнее)
+  ansible.builtin.import_tasks: packages.yml
+
+- name: SSH-хардненг (ключи, без root, современные cipher/KEX/MAC)
+  ansible.builtin.import_tasks: ssh.yml
+
+- name: Sysctl-хардненг (RAM/ключи, сеть, анти-эскалация)
+  ansible.builtin.import_tasks: sysctl.yml
+
+- name: Swap и гибернация выключены (DEK не должен утечь на диск)
+  ansible.builtin.import_tasks: swap_hibernate.yml
+
+- name: Core dumps запрещены (ключи не попадут в дамп)
+  ansible.builtin.import_tasks: coredumps.yml
+
+- name: Безопасные /tmp и /dev/shm (noexec,nosuid,nodev)
+  ansible.builtin.import_tasks: tmp.yml
+  when: harden_tmp | bool
+
+- name: Автоматические security-обновления
+  ansible.builtin.import_tasks: updates.yml
+  when: unattended_upgrades_enabled | bool
+
+- name: AppArmor enforcing
+  ansible.builtin.import_tasks: apparmor.yml
+
+- name: "Параметры ядра (GRUB) — zswap off, AppArmor at boot"
+  ansible.builtin.import_tasks: grub.yml
+
+- name: Точное время (chrony, по возможности NTS)
+  ansible.builtin.import_tasks: time.yml
+
+- name: Закрепить DNS-резолверы под egress-политику
+  ansible.builtin.import_tasks: dns.yml
+
+- name: Blacklist редких модулей ядра
+  ansible.builtin.import_tasks: modules.yml
+
+- name: Прочий хардненг (umask)
+  ansible.builtin.import_tasks: misc.yml
+
+- name: SSH lockdown — слушать только loopback (Tor-only SSH)
+  ansible.builtin.import_tasks: ssh_lockdown.yml

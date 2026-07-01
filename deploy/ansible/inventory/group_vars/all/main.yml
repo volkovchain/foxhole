@@ -1,0 +1,82 @@
+---
+# =============================================================================
+# Foxhole — глобальные переменные развёртывания/хардненга (безопасные дефолты).
+# Каждый knob прокомментирован; обоснование — модель угроз docs/02-threat-model.md.
+# Секретные значения сюда НЕ кладём (см. vault.yml.example).
+# =============================================================================
+
+# ---- Администратор / SSH ----------------------------------------------------
+admin_user: "{{ ansible_user | default('admin') }}"   # попадает в AllowUsers; НЕ root
+# Публичный SSH-ключ владельца (необязательно — если уже на сервере, оставьте пустым).
+admin_ssh_pubkey: ""
+ssh_client_alive_interval: 300        # idle-таймаут админ-сессии (сек)
+ssh_client_alive_count_max: 2
+
+# Tor-only SSH: доступ к хосту ТОЛЬКО через отдельный onion + client-auth.
+# ВАЖНО (анти-локаут): первый прогон оставьте false (поднимется onion-SSH, clearnet жив),
+# проверьте вход через onion, и лишь потом ставьте true и прогоните снова.
+lockdown_clearnet_ssh: false
+
+# ---- Foxhole-демон ----------------------------------------------------------
+foxhole_user: foxhole
+foxhole_group: foxhole
+foxhole_home: /var/lib/foxhole
+foxhole_data_dir: /var/lib/foxhole       # keystore.bin + vault.dat (под DEK)
+foxhole_bin_path: /usr/local/bin/foxholed
+foxhole_listen_host: 127.0.0.1           # демон САМ откажется биндить не-loopback
+foxhole_listen_port: 8765
+foxhole_idle: 15m                        # короткий idle-lock: DEK живёт в RAM (docs/02 §5.1)
+# Транспорт чата: xmpp (реальный XMPP-over-Tor) | loopback (демо-эхо).
+foxhole_transport: xmpp
+foxhole_rotation_lead: 168h              # окно напоминаний о ротации (7 дней)
+foxhole_rotation_notify_xmpp: false      # дублировать напоминания по XMPP (плейнтекст) — opt-in
+
+# LUKS: данные контура и onion-ключ должны лежать на зашифрованном томе (docs/02, docs/04 §6).
+# true → плейбук ПАДАЕТ, если /var/lib/foxhole не на dm-crypt. Шифрование на месте НЕ выполняется.
+require_luks: true
+
+# ---- Tor / onion ------------------------------------------------------------
+tor_user: debian-tor                     # пользователь tor в Debian/Ubuntu
+tor_socks_host: 127.0.0.1
+tor_socks_port: 9050                     # foxholed -tor-socks для XMPP-over-Tor
+tor_from_torproject_repo: true           # ставить tor из официального deb.torproject.org
+
+# foxhole onion (web-UI). Ключи восстанавливаем из repo (vault-шифр) — см. tor_onion.
+onion_service_name: foxhole
+onion_hs_dir: /var/lib/tor/foxhole
+onion_virtport: 80                       # внешний onion-порт → foxhole_listen_*
+onion_restore_keys: true                 # положить существующие hs_ed25519_* (сохранить адрес)
+onion_client_auth_enabled: true          # сетевой второй фактор (docs/02 §6)
+
+# SSH onion (Tor-only доступ к хосту). Свежий адрес генерирует Tor сам.
+ssh_onion_enabled: true
+ssh_hs_dir: /var/lib/tor/ssh
+ssh_onion_virtport: 22
+
+# Куда на КОНТРОЛЛЕРЕ сложить выгружаемые владельцу материалы (client-auth приватные ключи,
+# onion-адреса). Не коммитить (см. .gitignore). 0700.
+controller_out_dir: "{{ playbook_dir }}/out"
+
+# ---- Firewall (nftables) ----------------------------------------------------
+firewall_strict_egress: true             # egress по uid: только tor/apt/chrony (иначе — allow out)
+# DNS-резолверы для apt/chrony (Tor свои dir-authority знает по IP). Quad9 по умолчанию.
+dns_servers:
+  - 9.9.9.9
+  - 149.112.112.112
+firewall_allow_icmp: true                # минимальный rate-limited ICMP (диагностика)
+
+# ---- Время ------------------------------------------------------------------
+chrony_use_nts: true
+chrony_servers:
+  - time.cloudflare.com                  # поддерживает NTS
+
+# ---- Авто-обновления --------------------------------------------------------
+unattended_upgrades_enabled: true
+unattended_upgrades_auto_reboot: false   # одиночный always-on сервис — ребут вручную/в окно
+unattended_upgrades_reboot_time: "03:30"
+
+# ---- Прочие toggles ---------------------------------------------------------
+disable_ipv6: false                      # если IPv6 не нужен — true (меньше поверхности)
+harden_tmp: true                         # /tmp,/dev/shm → noexec,nosuid,nodev
+enable_aide: false                       # файловый integrity (тяжёлый) — по запросу
+auditd_immutable: false                  # -e 2 (правила неизменяемы до ребута)

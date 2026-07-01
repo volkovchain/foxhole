@@ -1,0 +1,137 @@
+# Foxhole — развёртывание и хардненг через Ansible
+
+Идемпотентное, `ansible-lint`-чистое развёртывание Foxhole за Tor с хардненгом хостовой ОС
+(Debian 12 / Ubuntu 24.04 LTS) под модель угроз [`../../docs/02-threat-model.md`](../../docs/02-threat-model.md).
+Автоматизирует и **усиливает** ручную процедуру из [`../README.md`](../README.md).
+
+> **Главный инвариант:** сервис достижим ТОЛЬКО как Tor v3 hidden service + client-auth.
+> `foxholed` слушает только loopback; clearnet-листенера нет. DEK живёт в RAM → swap/гибернация/
+> core-dumps off, mlock, короткий idle-lock. Duress = crypto-erase; бэкапов данных контура нет.
+
+## Что делает (роли)
+
+| Роль | Назначение |
+|------|-----------|
+| `baseline_hardening` | sysctl, SSH (ключи/без-root/современные алгоритмы), swap+гибернация off, core dumps off, `/tmp` noexec, unattended security-upgrades, AppArmor enforcing, chrony(NTS), blacklist модулей, пиннинг DNS |
+| `firewall` | nftables default-deny на вход; egress только то, что нужно Tor/apt/chrony; loopback; валидация ruleset перед применением |
+| `tor_onion` | Tor из официального `deb.torproject.org`; hardened torrc (`Sandbox 1`, `NoExec 1`); restore onion-ключей; onion client-auth; **SSH onion** + client-auth |
+| `foxholed` | сервис-юзер, **assert LUKS**, доставка статического бинаря (+sha256), расширенная systemd-песочница, AppArmor-профиль |
+| `audit_monitoring` | auditd (правила на секреты/конфиги), journald-хардненг, контроль MTA/телеметрии, AIDE (опц.), **пост-деплой self-check** |
+
+## Предусловия
+
+**На билдере** (может быть этой же машиной): `go` той же версии, что в `go.mod`.
+
+**На контроллере** (ваша машина): `ansible-core >= 2.15`, `openssl` (x25519), `base32`, и коллекции:
+
+```sh
+cd deploy/ansible
+ansible-galaxy collection install -r requirements.yml
+```
+
+**На сервере** (bootstrap): свежий Debian 12 / Ubuntu 24.04, доступ по SSH-ключу под
+непривилегированным пользователем с `sudo`, и **LUKS-том под `/var/lib/foxhole`** (или весь
+диск) — роль `foxholed` упадёт без него (можно осознанно отключить `require_luks=false`).
+
+## Порядок развёртывания
+
+### 0. Собрать бинарь (на билдере, вне сервера)
+
+```sh
+deploy/ansible/scripts/build-foxholed.sh     # → roles/foxholed/files/foxholed (+ .sha256)
+```
+
+### 1. Импортировать onion-ключи (в vault)
+
+```sh
+deploy/ansible/scripts/import-onion-keys.sh   # шифрует ~/onion-keys/<addr>.onion/* через ansible-vault
+# спросит vault-пароль; на выходе — только $ANSIBLE_VAULT-шифр, плейнтекст в git не попадёт
+```
+
+Не хотите сохранять адрес — поставьте `onion_restore_keys: false` (Tor сгенерирует новый).
+
+### 2. Инвентори и переменные
+
+- Отредактируйте `inventory/hosts.yml`: `ansible_host`, `ansible_user` (не root).
+- Просмотрите `inventory/group_vars/all/main.yml` — безопасные дефолты задокументированы.
+- (Опц.) секреты в vars: `cp inventory/group_vars/all/vault.yml.example vault.yml && ansible-vault encrypt vault.yml`.
+
+### 3. Первый прогон (bootstrap по clearnet, SSH ещё открыт)
+
+`lockdown_clearnet_ssh` по умолчанию `false` — поднимет SSH-onion, **не** закрывая clearnet.
+
+```sh
+ansible-playbook site.yml --ask-vault-pass --diff
+```
+
+### 4. Проверить доступ через SSH-onion
+
+После прогона в `out/` на контроллере появятся приватные client-auth ключи:
+
+- `out/foxhole.auth_private` → для Tor Browser (web-UI), вводится при первом обращении к onion;
+- `out/ssh.auth_private` → положите в локальный Tor `ClientOnionAuthDir`, затем проверьте:
+
+```sh
+# системный tor: добавить строку из out/ssh.auth_private в ClientOnionAuthDir, перезапустить tor
+ssh -o ProxyCommand='ncat --proxy 127.0.0.1:9050 --proxy-type socks5 %h %p' \
+    <admin>@<ssh-onion-адрес>.onion
+```
+
+Адреса onion — в `out/*.auth_private` и в выводе плейбука. **Убедитесь, что вход через onion
+работает, прежде чем закрывать clearnet.**
+
+### 5. Lockdown (закрыть clearnet-SSH)
+
+В `group_vars/all/main.yml` поставьте `lockdown_clearnet_ssh: true`, обновите `inventory/hosts.yml`
+на onion-доступ (пример ProxyCommand — в комментариях файла) и прогоните снова:
+
+```sh
+ansible-playbook site.yml --ask-vault-pass --diff
+```
+
+Теперь sshd слушает только loopback и nftables не пускает clearnet-22. Доступ — только через Tor.
+
+## Проверка
+
+```sh
+ansible-playbook site.yml --check --diff --ask-vault-pass   # dry-run, без изменений
+ansible-playbook site.yml --tags verify --ask-vault-pass    # только self-check (assert'ы)
+ssh ... <onion> 'sudo foxhole-selfcheck'                    # standalone-скрипт на сервере
+```
+
+Ручные проверки на сервере: `sudo ss -ltnp` (только 127.0.0.1:8765), `aa-status`,
+`sudo nft list ruleset`, `swapon --show` (пусто), открыть onion в Tor Browser с client-auth.
+
+## Чеклист хардненга ↔ модель угроз
+
+- **Только Tor + client-auth, loopback-bind** — нет clearnet-поверхности (docs/02 §6).
+- **swap/гибернация/core off, mlock** — DEK не утекает из RAM на диск (docs/02 §5.1, docs/04 §8).
+- **LUKS (assert)** — изъятие выключенного сервера даёт только ciphertext (docs/02, docs/04 §6).
+- **systemd-песочница + AppArmor** — сужение поверхности доверенного демона.
+- **nftables default-deny + egress-allowlist** — наружу только Tor/обновления/время.
+- **auditd на onion-ключ и keystore** — детект попыток доступа к секретам.
+- **Tor-only SSH** — административная поверхность тоже за onion + client-auth.
+
+## Заметки и компромиссы
+
+- **AppArmor-профиль** ставится в `complain` (логирует, не ломает). Проверьте
+  `journalctl -k | grep -i 'apparmor.*foxholed'` на DENIED, затем `foxholed_apparmor_enforce=true`.
+- **`MemoryDenyWriteExecute=yes`** совместим со статическим Go (без JIT). Несовместимость —
+  `foxholed_mdwe=false`.
+- **`/tmp` noexec** изредка ломает редкие postinst-скрипты; при проблеме `harden_tmp=false`.
+- **DNS**: при `firewall_strict_egress` egress на 53 пускается только к `dns_servers`; роль
+  закрепляет их в systemd-resolved. Если резолвер иной — `firewall_dns_any=true`.
+- **Параметры ядра** (`zswap.enabled=0`, `apparmor=1 security=apparmor`) ставятся через GRUB и
+  требуют **перезагрузки** хоста для применения (плейбук не перезагружает сам). zram-своп
+  маскируется. swap/гибернация и так off; mlock защищает DEK от любого свопа независимо.
+- **`Sandbox 1` Tor** на некоторых ядрах мешает старту — тогда `tor_sandbox=false` (с обоснованием).
+- **`PrivateUsers`** в юните намеренно НЕ включён — конфликтует с `CAP_IPC_LOCK`/mlock.
+- **Бэкапов данных контура нет** (конфликт с duress crypto-erase, docs/04 §7). Onion-ключ —
+  отдельная сущность; здесь восстанавливается из вашего vault-шифра.
+
+## Секреты
+
+- Единственный секрет под Ansible — приватный **onion-ключ** (vault-шифрованный файл в
+  `roles/tor_onion/files/onion/`). XMPP-учётки вводятся в web-UI и живут под DEK — Ansible их не трогает.
+- Приватные **client-auth** ключи генерируются и кладутся ТОЛЬКО на контроллер (`out/`, 0700) —
+  на сервере хранится лишь публичная часть. `out/` не коммитится.

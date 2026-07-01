@@ -1,0 +1,7 @@
+---
+- name: Жёсткий umask в /etc/login.defs
+  ansible.builtin.lineinfile:
+    path: /etc/login.defs
+    regexp: '^\s*UMASK\s+'
+    line: "UMASK {{ baseline_login_umask }}"
+    state: present

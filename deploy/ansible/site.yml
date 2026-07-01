@@ -1,0 +1,42 @@
+---
+# Единый плейбук развёртывания и хардненга Foxhole.
+#
+# Порядок ролей выбран так, чтобы НИКОГДА не запереть себя при включении Tor-only SSH:
+#   baseline_hardening — ОС-хардненг (SSH-флип на loopback гейтится lockdown-переменной)
+#   tor_onion          — Tor + onion для foxholed И для SSH (поднимает SSH-onion ДО закрытия clearnet)
+#   foxholed           — сервис-юзер, бинарь, systemd-песочница, AppArmor
+#   audit_monitoring   — auditd/journald (apt-установки ДО firewall-локдауна egress)
+#   firewall           — nftables default-deny ПОСЛЕДНИМ (egress-локдаун после всех apt-операций)
+#   post_tasks         — пост-деплой self-check (после firewall)
+#
+# Фазовый бутстрап Tor-only SSH (см. README §«Tor-only SSH»):
+#   1) первый прогон с lockdown_clearnet_ssh=false — поднимает onion-SSH, clearnet остаётся;
+#   2) проверяете вход через onion;
+#   3) ставите lockdown_clearnet_ssh=true и повторяете — clearnet-SSH закрывается.
+#
+# Dry-run:        ansible-playbook site.yml --check --diff --ask-vault-pass
+# Только проверка: ansible-playbook site.yml --tags verify --ask-vault-pass
+
+- name: Развернуть и захарденить Foxhole за Tor
+  hosts: foxhole
+  become: true
+  gather_facts: true
+
+  roles:
+    - role: baseline_hardening
+      tags: [baseline, hardening]
+    - role: tor_onion
+      tags: [tor, onion]
+    - role: foxholed
+      tags: [foxholed, app]
+    - role: audit_monitoring
+      tags: [audit, monitoring]
+    - role: firewall
+      tags: [firewall, nftables]
+
+  post_tasks:
+    - name: Пост-деплой self-check (после firewall)
+      ansible.builtin.import_role:
+        name: audit_monitoring
+        tasks_from: selfcheck
+      tags: [verify]

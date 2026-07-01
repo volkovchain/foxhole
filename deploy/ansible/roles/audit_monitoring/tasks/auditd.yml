@@ -1,0 +1,25 @@
+---
+- name: Установить auditd
+  ansible.builtin.apt:
+    name:
+      - auditd
+      - audispd-plugins
+    state: present
+
+- name: Правила auditd (CIS-стиль + секреты Foxhole)
+  ansible.builtin.template:
+    src: foxhole.rules.j2
+    dest: /etc/audit/rules.d/foxhole.rules
+    owner: root
+    group: root
+    mode: "0640"
+  notify: Load audit rules
+
+- name: Auditd включён и запущен
+  ansible.builtin.systemd_service:
+    name: auditd
+    enabled: true
+    state: started
+
+- name: Применить правила немедленно
+  ansible.builtin.meta: flush_handlers

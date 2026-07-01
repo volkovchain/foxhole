@@ -1,0 +1,4 @@
+---
+# Удалять ли MTA. По умолчанию false: Debian-MTA (exim4) и так слушает только loopback.
+remove_mta: false
+audit_backlog_limit: 8192

@@ -1,0 +1,45 @@
+## {{ ansible_managed }}
+## Правила auditd для Foxhole. Загрузка: augenrules --load.
+-D
+-b {{ audit_backlog_limit }}
+-f 1
+
+## Изменения времени
+-a always,exit -F arch=b64 -S adjtimex,settimeofday -k time-change
+-a always,exit -F arch=b64 -S clock_settime -F a0=0 -k time-change
+-w /etc/localtime -p wa -k time-change
+
+## Учётные записи и эскалация прав
+-w /etc/group -p wa -k identity
+-w /etc/passwd -p wa -k identity
+-w /etc/gshadow -p wa -k identity
+-w /etc/shadow -p wa -k identity
+-w /etc/sudoers -p wa -k scope
+-w /etc/sudoers.d/ -p wa -k scope
+
+## SSH / Tor / firewall / unit
+-w /etc/ssh/sshd_config -p wa -k sshd
+-w /etc/ssh/sshd_config.d/ -p wa -k sshd
+-w /etc/tor/torrc -p wa -k tor
+-w /etc/nftables.conf -p wa -k firewall
+-w /etc/systemd/system/foxholed.service -p wa -k foxhole_unit
+
+## Секреты Foxhole: onion-ключ и keystore (цель crypto-erase)
+-w {{ onion_hs_dir }}/hs_ed25519_secret_key -p wa -k onion_key
+{% if ssh_onion_enabled %}
+-w {{ ssh_hs_dir }}/hs_ed25519_secret_key -p wa -k ssh_onion_key
+{% endif %}
+-w {{ foxhole_data_dir }}/keystore.bin -p wa -k foxhole_keystore
+-w {{ foxhole_bin_path }} -p wa -k foxhole_bin
+
+## Загрузка/выгрузка модулей ядра и монтирование
+-a always,exit -F arch=b64 -S init_module,delete_module,finit_module -k modules
+-a always,exit -F arch=b64 -S mount -k mounts
+
+## Запуск процессов с повышением euid до root
+-a always,exit -F arch=b64 -C euid!=uid -F euid=0 -S execve -k privesc
+{% if auditd_immutable %}
+
+## Правила неизменяемы до перезагрузки
+-e 2
+{% endif %}

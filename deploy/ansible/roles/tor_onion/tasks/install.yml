@@ -1,0 +1,40 @@
+---
+- name: Каталог apt keyrings
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: tor_from_torproject_repo | bool
+
+- name: Скачать ключ подписи Tor Project
+  ansible.builtin.get_url:
+    url: "{{ tor_signing_key_url }}"
+    dest: "{{ tor_signing_key_path }}"
+    owner: root
+    group: root
+    mode: "0644"
+  when: tor_from_torproject_repo | bool
+
+- name: Источник apt Tor Project (deb822)
+  ansible.builtin.template:
+    src: tor.sources.j2
+    dest: /etc/apt/sources.list.d/tor.sources
+    owner: root
+    group: root
+    mode: "0644"
+  register: foxhole_tor_repo
+  when: tor_from_torproject_repo | bool
+
+- name: Обновить кэш apt после добавления репозитория Tor
+  ansible.builtin.apt:
+    update_cache: true
+  when:
+    - tor_from_torproject_repo | bool
+    - foxhole_tor_repo.changed
+
+- name: Установить Tor (+ keyring при официальном репо)
+  ansible.builtin.apt:
+    name: "{{ ['tor'] + (['deb.torproject.org-keyring'] if tor_from_torproject_repo else []) }}"
+    state: present

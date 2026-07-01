@@ -1,0 +1,36 @@
+---
+- name: Установить nftables
+  ansible.builtin.apt:
+    name: nftables
+    state: present
+
+- name: Проверить наличие ufw (конфликтует с nftables)
+  ansible.builtin.stat:
+    path: /usr/sbin/ufw
+  register: foxhole_ufw_bin
+
+- name: Отключить ufw, если установлен
+  ansible.builtin.systemd_service:
+    name: ufw
+    enabled: false
+    state: stopped
+  when: foxhole_ufw_bin.stat.exists
+
+- name: Развернуть ruleset nftables (с предварительной валидацией синтаксиса)
+  ansible.builtin.template:
+    src: nftables.conf.j2
+    dest: /etc/nftables.conf
+    owner: root
+    group: root
+    mode: "0644"
+    validate: /usr/sbin/nft -c -f %s
+  notify: Reload nftables
+
+- name: Включить и запустить nftables
+  ansible.builtin.systemd_service:
+    name: nftables
+    enabled: true
+    state: started
+
+- name: Применить ruleset немедленно
+  ansible.builtin.meta: flush_handlers

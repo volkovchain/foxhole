@@ -1,0 +1,43 @@
+---
+- name: Проверить наличие SSH-onion перед закрытием clearnet (анти-локаут)
+  ansible.builtin.stat:
+    path: "{{ ssh_hs_dir }}/hostname"
+  register: foxhole_ssh_onion_hostname
+  when: lockdown_clearnet_ssh | bool
+
+- name: Проверить наличие client-auth на SSH-onion
+  ansible.builtin.stat:
+    path: "{{ ssh_hs_dir }}/authorized_clients/owner.auth"
+  register: foxhole_ssh_onion_authfile
+  when: lockdown_clearnet_ssh | bool
+
+- name: Отказать в lockdown, если SSH-onion не готов или без client-auth
+  ansible.builtin.assert:
+    that:
+      - foxhole_ssh_onion_hostname.stat.exists | default(false)
+      # Нельзя закрывать clearnet, если SSH-onion без сетевого второго фактора (docs/02 §6),
+      # кроме случая, когда владелец сознательно отключил его (ssh_onion_client_auth=false).
+      - (foxhole_ssh_onion_authfile.stat.exists | default(false)) or not (ssh_onion_client_auth | bool)
+    fail_msg: >-
+      lockdown_clearnet_ssh=true, но SSH hidden service не готов ({{ ssh_hs_dir }}/hostname)
+      или на нём нет client-auth ({{ ssh_hs_dir }}/authorized_clients/owner.auth при
+      ssh_onion_client_auth=true). Сначала прогоните с lockdown_clearnet_ssh=false, ПРОВЕРЬТЕ
+      вход через SSH-onion (с client-auth), и только потом включайте lockdown — иначе можно запереть себя.
+  when: lockdown_clearnet_ssh | bool
+
+- name: Sshd слушает только loopback (доступ только через Tor-onion)
+  ansible.builtin.template:
+    src: sshd_loopback.conf.j2
+    dest: /etc/ssh/sshd_config.d/01-foxhole-loopback.conf
+    owner: root
+    group: root
+    mode: "0644"
+  when: lockdown_clearnet_ssh | bool
+  notify: Reload sshd
+
+- name: Снять loopback-ограничение sshd, если lockdown выключен
+  ansible.builtin.file:
+    path: /etc/ssh/sshd_config.d/01-foxhole-loopback.conf
+    state: absent
+  when: not (lockdown_clearnet_ssh | bool)
+  notify: Reload sshd

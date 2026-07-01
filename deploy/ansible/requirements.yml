@@ -1,0 +1,12 @@
+---
+# Коллекции Ansible, нужные плейбуку. Установка:
+#   ansible-galaxy collection install -r requirements.yml
+collections:
+  - name: ansible.posix          # sysctl, mount, authorized_key
+    version: ">=2.0.0"
+  - name: community.general      # nftables(handlers via template), modprobe, apt-related helpers
+    version: ">=11.0.0"
+  - name: community.crypto       # генерация ключей при необходимости
+    version: ">=3.0.0"
+  - name: community.sops         # опционально: альтернатива Ansible Vault (sops+age)
+    version: ">=2.0.0"

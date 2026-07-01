@@ -1,0 +1,5 @@
+# {{ ansible_managed }}
+# Tor-only SSH: sshd слушает ТОЛЬКО loopback. Снаружи недостижим;
+# доступ — через отдельный SSH onion + client-auth (роль tor_onion).
+ListenAddress 127.0.0.1
+ListenAddress ::1

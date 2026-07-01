@@ -1,0 +1,39 @@
+---
+- name: Лимит core dump = 0 (limits.d)
+  ansible.builtin.copy:
+    dest: /etc/security/limits.d/99-foxhole-nocore.conf
+    content: |
+      # Управляется Ansible (foxhole). Запрет core dumps — docs/02 §6.
+      * hard core 0
+      * soft core 0
+      root hard core 0
+      root soft core 0
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Каталог coredump.conf.d
+  ansible.builtin.file:
+    path: /etc/systemd/coredump.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Systemd coredump — Storage=none, ProcessSizeMax=0
+  ansible.builtin.copy:
+    dest: /etc/systemd/coredump.conf.d/99-foxhole.conf
+    content: |
+      # Управляется Ansible (foxhole).
+      [Coredump]
+      Storage=none
+      ProcessSizeMax=0
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Маскировать systemd-coredump.socket
+  ansible.builtin.systemd_service:
+    name: systemd-coredump.socket
+    masked: true

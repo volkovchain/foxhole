@@ -1,0 +1,16 @@
+---
+- name: Auditd и правила аудита
+  ansible.builtin.import_tasks: auditd.yml
+
+- name: Хардненг journald
+  ansible.builtin.import_tasks: journald.yml
+
+- name: MTA / телеметрия наружу
+  ansible.builtin.import_tasks: mta.yml
+
+- name: AIDE (файловая целостность)
+  ansible.builtin.import_tasks: aide.yml
+  when: enable_aide | bool
+
+# Self-check вызывается из site.yml post_tasks (после роли firewall), чтобы проверять
+# уже применённый nftables-ruleset. Поэтому здесь его НЕ импортируем.

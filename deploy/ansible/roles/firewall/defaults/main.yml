@@ -1,0 +1,10 @@
+---
+# Порт clearnet-SSH (открыт только в bootstrap-фазе, до lockdown_clearnet_ssh).
+firewall_ssh_port: 22
+# Если задать список CIDR — clearnet-SSH в bootstrap пускается только с них (иначе со всех).
+firewall_ssh_allowed_cidrs: []
+# Разрешить исходящий DHCP-клиент (renew аренды). На VPS со статикой можно false.
+firewall_allow_dhcp: true
+# Если резолвер хоста не совпадает с dns_servers и пиннинг не подошёл — true разрешает
+# DNS (порт 53) к любому адресу. По умолчанию false (egress только к dns_servers).
+firewall_dns_any: false

@@ -1,0 +1,17 @@
+---
+- name: Каталог foxhole hidden service (0700)
+  ansible.builtin.file:
+    path: "{{ onion_hs_dir }}"
+    state: directory
+    owner: "{{ tor_user }}"
+    group: "{{ tor_user }}"
+    mode: "0700"
+
+- name: Каталог SSH hidden service (0700)
+  ansible.builtin.file:
+    path: "{{ ssh_hs_dir }}"
+    state: directory
+    owner: "{{ tor_user }}"
+    group: "{{ tor_user }}"
+    mode: "0700"
+  when: ssh_onion_enabled | bool

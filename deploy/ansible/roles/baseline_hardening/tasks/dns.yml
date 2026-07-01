@@ -1,0 +1,30 @@
+---
+# Закрепляем DNS-резолверы так, чтобы они совпадали с egress-allow в nftables
+# (firewall разрешает исходящий 53 только к dns_servers). Только если активен systemd-resolved.
+- name: Собрать факты о сервисах
+  ansible.builtin.service_facts:
+
+- name: Каталог resolved.conf.d
+  ansible.builtin.file:
+    path: /etc/systemd/resolved.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: ansible_facts.services.get('systemd-resolved.service', {}).get('state', '') == 'running'
+
+- name: Закрепить DNS-резолверы (совпадает с egress-allow firewall)
+  ansible.builtin.copy:
+    dest: /etc/systemd/resolved.conf.d/99-foxhole.conf
+    content: |
+      # Управляется Ansible (foxhole). DNS закреплён под egress-политику nftables.
+      [Resolve]
+      DNS={{ dns_servers | join(' ') }}
+      FallbackDNS={{ dns_servers | join(' ') }}
+      DNSSEC=yes
+      DNSStubListener=yes
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart systemd-resolved
+  when: ansible_facts.services.get('systemd-resolved.service', {}).get('state', '') == 'running'

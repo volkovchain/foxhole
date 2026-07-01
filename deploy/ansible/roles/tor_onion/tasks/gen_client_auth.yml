@@ -1,0 +1,60 @@
+---
+# Генерирует пару x25519 для onion client-auth. Публичная часть → на сервер
+# (authorized_clients/owner.auth); приватная → ТОЛЬКО на контроллер (владельцу),
+# никогда на сервер. Значения ключей не печатаются (no_log).
+- name: "Сгенерировать пару x25519 для client-auth (на контроллере) — {{ ca_name }}"
+  ansible.builtin.shell: |
+    set -o pipefail
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    openssl genpkey -algorithm x25519 -out "$tmp/k.pem" >/dev/null 2>&1
+    priv="$(openssl pkey -in "$tmp/k.pem"          -outform DER | tail -c 32 | base32 | tr -d '=')"
+    pub="$( openssl pkey -in "$tmp/k.pem" -pubout  -outform DER | tail -c 32 | base32 | tr -d '=')"
+    printf '%s %s' "$pub" "$priv"
+  args:
+    executable: /bin/bash
+  delegate_to: localhost
+  become: false
+  register: foxhole_ca_keys
+  changed_when: true
+  check_mode: false
+  no_log: true
+
+- name: "Разобрать публичную/приватную части — {{ ca_name }}"
+  ansible.builtin.set_fact:
+    foxhole_ca_pub: "{{ foxhole_ca_keys.stdout.split(' ')[0] }}"
+    foxhole_ca_priv: "{{ foxhole_ca_keys.stdout.split(' ')[1] }}"
+  no_log: true
+
+- name: "Установить ПУБЛИЧНЫЙ client-auth на сервер — {{ ca_name }}"
+  ansible.builtin.copy:
+    dest: "{{ ca_hs_dir }}/authorized_clients/owner.auth"
+    content: "descriptor:x25519:{{ foxhole_ca_pub }}\n"
+    owner: "{{ tor_user }}"
+    group: "{{ tor_user }}"
+    mode: "0600"
+  notify: Restart tor
+
+- name: "Каталог выгрузки на контроллере (0700) — {{ ca_name }}"
+  ansible.builtin.file:
+    path: "{{ controller_out_dir }}"
+    state: directory
+    mode: "0700"
+  delegate_to: localhost
+  become: false
+
+- name: "Сохранить ПРИВАТНЫЙ client-auth владельцу (на контроллер) — {{ ca_name }}"
+  ansible.builtin.copy:
+    dest: "{{ controller_out_dir }}/{{ ca_name }}.auth_private"
+    content: "{{ ca_onion_address }}:descriptor:x25519:{{ foxhole_ca_priv }}\n"
+    mode: "0600"
+  delegate_to: localhost
+  become: false
+  no_log: true
+
+- name: "Подсказка владельцу (без печати ключа) — {{ ca_name }}"
+  ansible.builtin.debug:
+    msg: >-
+      Сгенерирован client-auth для {{ ca_name }} onion ({{ ca_onion_address }}.onion).
+      Приватный ключ сохранён в {{ controller_out_dir }}/{{ ca_name }}.auth_private (0700/0600,
+      НЕ коммитить). Установите его в локальный Tor (ClientOnionAuthDir) или в Tor Browser.

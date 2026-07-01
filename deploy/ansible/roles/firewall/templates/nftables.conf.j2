@@ -1,0 +1,69 @@
+#!/usr/sbin/nft -f
+# {{ ansible_managed }}
+# Foxhole firewall: default-deny на вход; egress ограничен тем, что нужно Tor/apt/chrony.
+# Onion-трафик НЕ приходит из сети — tor локально слушает rendezvous и идёт на 127.0.0.1.
+flush ruleset
+
+table inet foxhole {
+    chain input {
+        type filter hook input priority filter; policy drop;
+
+        iif "lo" accept
+        ct state established,related accept
+        ct state invalid drop
+{% if firewall_allow_icmp %}
+
+        # Минимальный rate-limited ICMP/ICMPv6 (диагностика + neighbor discovery).
+        ip protocol icmp icmp type echo-request limit rate 5/second accept
+        ip6 nexthdr ipv6-icmp icmpv6 type { echo-request, nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, nd-router-advert } limit rate 10/second accept
+{% endif %}
+{% if not lockdown_clearnet_ssh %}
+
+        # Bootstrap-фаза: clearnet SSH открыт, пока SSH-onion не поднят и не проверен.
+{% if firewall_ssh_allowed_cidrs | length > 0 %}
+        ip saddr { {{ firewall_ssh_allowed_cidrs | join(', ') }} } tcp dport {{ firewall_ssh_port }} accept
+{% else %}
+        tcp dport {{ firewall_ssh_port }} accept
+{% endif %}
+{% else %}
+
+        # Lockdown: clearnet-SSH закрыт. Доступ только через Tor onion + client-auth.
+{% endif %}
+    }
+
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+    }
+
+    chain output {
+        type filter hook output priority filter; policy {{ 'drop' if firewall_strict_egress else 'accept' }};
+
+        oif "lo" accept
+        ct state established,related accept
+{% if firewall_strict_egress %}
+
+        # 1) Tor выбирает произвольные порты relay/dir → пускаем весь TCP от tor-юзера.
+        meta skuid "{{ tor_user }}" accept
+        # 2) Обновления (apt качает от непривилегированного _apt) → HTTP/HTTPS.
+        meta skuid "_apt" tcp dport { 80, 443 } accept
+        # root — только https: нужен Ansible get_url (ключ репо Tor) на повторных прогонах
+        # под уже активным firewall. Шире не открываем (least privilege).
+        meta skuid "root" tcp dport 443 accept
+        # 3) Время (chrony) → NTP + NTS-KE.
+        meta skuid "_chrony" udp dport 123 accept
+        meta skuid "_chrony" tcp dport { 123, 4460 } accept
+        # 4) DNS (для apt/chrony; Tor свои dir-authority знает по IP).
+{% if firewall_dns_any %}
+        udp dport 53 accept
+        tcp dport 53 accept
+{% else %}
+        ip daddr { {{ dns_servers | join(', ') }} } udp dport 53 accept
+        ip daddr { {{ dns_servers | join(', ') }} } tcp dport 53 accept
+{% endif %}
+{% if firewall_allow_dhcp %}
+        # 5) DHCP-клиент (renew аренды).
+        udp sport 68 udp dport 67 accept
+{% endif %}
+{% endif %}
+    }
+}

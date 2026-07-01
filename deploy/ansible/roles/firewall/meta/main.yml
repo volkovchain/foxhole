@@ -1,0 +1,15 @@
+---
+galaxy_info:
+  role_name: firewall
+  author: Foxhole owner
+  description: nftables default-deny + egress-ограничение (только Tor/apt/chrony)
+  license: MIT
+  min_ansible_version: "2.15"
+  platforms:
+    - name: Debian
+      versions:
+        - bookworm
+    - name: Ubuntu
+      versions:
+        - noble
+dependencies: []

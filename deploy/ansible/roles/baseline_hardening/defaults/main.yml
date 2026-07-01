@@ -1,0 +1,87 @@
+---
+# Пакеты, которые удаляем (минимизация поверхности атаки).
+baseline_purge_packages:
+  - telnet
+  - rsh-client
+  - rsh-redone-client
+  - nis
+  - talk
+  - popularity-contest    # телеметрия дистрибутива (наружу) — не нужна
+  - rpcbind
+
+# Пакеты, которые ставим для хардненга.
+baseline_install_packages:
+  - nftables
+  - apparmor
+  - apparmor-utils
+  - chrony
+  - unattended-upgrades
+  - apt-listchanges
+  - libpam-tmpdir         # приватный $TMPDIR на пользователя
+
+# sysctl-хардненг (применяется в /etc/sysctl.d/99-foxhole-hardening.conf).
+# Обоснование — docs/02 §5.1 (RAM/ключи), §6; анти-recon и анти-эскалация.
+baseline_sysctl:
+  kernel.yama.ptrace_scope: "2"          # запрет ptrace (защита RAM-ключей от чтения)
+  kernel.kptr_restrict: "2"              # скрыть kernel-указатели
+  kernel.dmesg_restrict: "1"             # dmesg только root
+  kernel.kexec_load_disabled: "1"        # запрет kexec (анти-руткит загрузки)
+  kernel.unprivileged_bpf_disabled: "1"  # bpf только root
+  net.core.bpf_jit_harden: "2"           # харден JIT bpf
+  kernel.perf_event_paranoid: "3"        # запрет perf непривилегированным
+  kernel.randomize_va_space: "2"         # полный ASLR
+  kernel.sysrq: "0"                      # отключить magic sysrq
+  kernel.core_pattern: "|/bin/false"     # core dumps в никуда (docs/02 §6)
+  fs.suid_dumpable: "0"                  # suid-процессы не дампятся
+  fs.protected_hardlinks: "1"
+  fs.protected_symlinks: "1"
+  fs.protected_fifos: "1"
+  fs.protected_regular: "2"
+  # --- Сеть: гасим маршрутизацию/redirects/source-routing (хост, не роутер) ---
+  net.ipv4.ip_forward: "0"
+  net.ipv4.conf.all.accept_redirects: "0"
+  net.ipv4.conf.default.accept_redirects: "0"
+  net.ipv4.conf.all.secure_redirects: "0"
+  net.ipv4.conf.default.secure_redirects: "0"
+  net.ipv4.conf.all.send_redirects: "0"
+  net.ipv4.conf.default.send_redirects: "0"
+  net.ipv4.conf.all.accept_source_route: "0"
+  net.ipv4.conf.default.accept_source_route: "0"
+  net.ipv4.conf.all.rp_filter: "1"
+  net.ipv4.conf.default.rp_filter: "1"
+  net.ipv4.conf.all.log_martians: "1"
+  net.ipv4.conf.default.log_martians: "1"
+  net.ipv4.icmp_echo_ignore_broadcasts: "1"
+  net.ipv4.icmp_ignore_bogus_error_responses: "1"
+  net.ipv4.tcp_syncookies: "1"
+  net.ipv6.conf.all.accept_redirects: "0"
+  net.ipv6.conf.default.accept_redirects: "0"
+  net.ipv6.conf.all.accept_source_route: "0"
+  net.ipv6.conf.default.accept_source_route: "0"
+
+# Модули ядра в blacklist (редкие сетевые/ФС-протоколы и USB-хранилища).
+baseline_blacklist_modules:
+  - dccp
+  - sctp
+  - rds
+  - tipc
+  - cramfs
+  - freevxfs
+  - jffs2
+  - hfs
+  - hfsplus
+  - udf
+  - usb-storage          # анти-rogue-USB (изъятие/доступ к серверу)
+
+# Юниты сна/гибернации — маскируем (образ RAM не должен попасть на диск).
+baseline_sleep_targets:
+  - sleep.target
+  - suspend.target
+  - hibernate.target
+  - hybrid-sleep.target
+
+baseline_login_umask: "027"
+
+# Доп. параметры ядра (GRUB): zswap off (компрессированный своп-кэш) + AppArmor enforce at boot.
+# Применяются после update-grub + ПЕРЕЗАГРУЗКИ.
+baseline_grub_cmdline: "zswap.enabled=0 apparmor=1 security=apparmor"

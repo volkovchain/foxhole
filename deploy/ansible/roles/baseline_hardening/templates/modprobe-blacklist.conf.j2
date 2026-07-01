@@ -1,0 +1,6 @@
+# {{ ansible_managed }}
+# Отключение редких сетевых/ФС-протоколов и USB-хранилищ (минимизация поверхности).
+{% for m in baseline_blacklist_modules %}
+install {{ m }} /bin/false
+blacklist {{ m }}
+{% endfor %}

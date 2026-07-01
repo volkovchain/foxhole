@@ -1,0 +1,12 @@
+---
+# Профиль moderate: строгие правила качества без требований галактической публикации.
+profile: moderate
+
+exclude_paths:
+  - out/
+  - .venv/
+  - roles/foxholed/files/
+
+# Переменные приходят из inventory/group_vars и из --extra-vars; lint их не видит.
+skip_list:
+  - var-naming[no-role-prefix]   # общие (cross-role) переменные намеренно без префикса роли

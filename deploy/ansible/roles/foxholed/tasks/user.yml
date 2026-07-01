@@ -1,0 +1,23 @@
+---
+- name: Группа foxhole (system)
+  ansible.builtin.group:
+    name: "{{ foxhole_group }}"
+    system: true
+
+- name: Пользователь foxhole (system, nologin, без своей home-логики)
+  ansible.builtin.user:
+    name: "{{ foxhole_user }}"
+    group: "{{ foxhole_group }}"
+    system: true
+    home: "{{ foxhole_home }}"
+    shell: /usr/sbin/nologin
+    create_home: false
+    password_lock: true
+
+- name: Каталог данных контура (0700, keystore.bin + vault.dat под DEK)
+  ansible.builtin.file:
+    path: "{{ foxhole_data_dir }}"
+    state: directory
+    owner: "{{ foxhole_user }}"
+    group: "{{ foxhole_group }}"
+    mode: "0700"

@@ -1,0 +1,14 @@
+---
+- name: Развернуть torrc
+  ansible.builtin.template:
+    src: torrc.j2
+    dest: /etc/tor/torrc
+    owner: root
+    group: "{{ tor_user }}"
+    mode: "0640"
+  notify: Restart tor
+
+- name: Проверить конфигурацию tor (--verify-config)
+  ansible.builtin.command: tor --verify-config -f /etc/tor/torrc
+  changed_when: false
+  check_mode: false

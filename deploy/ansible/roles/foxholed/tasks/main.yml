@@ -1,0 +1,16 @@
+---
+- name: Сервис-пользователь и каталог данных
+  ansible.builtin.import_tasks: user.yml
+
+- name: Требование LUKS под данными контура
+  ansible.builtin.import_tasks: luks.yml
+
+- name: Доставка статического бинаря (с проверкой контрольной суммы)
+  ansible.builtin.import_tasks: binary.yml
+
+- name: Systemd-юнит с песочницей
+  ansible.builtin.import_tasks: service.yml
+
+- name: AppArmor-профиль (defense-in-depth)
+  ansible.builtin.import_tasks: apparmor.yml
+  when: foxholed_apparmor_manage | bool

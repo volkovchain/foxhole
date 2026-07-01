@@ -1,0 +1,25 @@
+---
+- name: Включить периодические обновления (20auto-upgrades)
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+      APT::Periodic::AutocleanInterval "7";
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Политика unattended-upgrades (только security)
+  ansible.builtin.template:
+    src: 52foxhole-unattended.j2
+    dest: /etc/apt/apt.conf.d/52foxhole-unattended
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Включить сервис unattended-upgrades
+  ansible.builtin.systemd_service:
+    name: unattended-upgrades.service
+    enabled: true
+    state: started

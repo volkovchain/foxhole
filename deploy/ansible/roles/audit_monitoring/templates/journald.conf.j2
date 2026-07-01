@@ -1,0 +1,15 @@
+# {{ ansible_managed }}
+# Хардненг journald: персистентный seal'енный журнал, без пересылки наружу, с лимитами.
+[Journal]
+Storage=persistent
+Compress=yes
+Seal=yes
+ForwardToSyslog=no
+ForwardToWall=no
+ForwardToKMsg=no
+ForwardToConsole=no
+SystemMaxUse=200M
+SystemMaxFileSize=20M
+MaxRetentionSec=1month
+RateLimitIntervalSec=30s
+RateLimitBurst=1000

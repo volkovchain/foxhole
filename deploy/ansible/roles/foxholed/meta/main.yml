@@ -1,0 +1,15 @@
+---
+galaxy_info:
+  role_name: foxholed
+  author: Foxhole owner
+  description: Демон foxholed — сервис-юзер, доставка бинаря, systemd-песочница, AppArmor
+  license: MIT
+  min_ansible_version: "2.15"
+  platforms:
+    - name: Debian
+      versions:
+        - bookworm
+    - name: Ubuntu
+      versions:
+        - noble
+dependencies: []

@@ -1,0 +1,36 @@
+---
+- name: Выключить активный swap (DEK не должен утечь в своп)
+  ansible.builtin.command: /usr/sbin/swapoff -a
+  when: ansible_facts['swaptotal_mb'] | int > 0
+  changed_when: ansible_facts['swaptotal_mb'] | int > 0
+
+- name: Убрать swap-записи из /etc/fstab
+  ansible.builtin.replace:
+    path: /etc/fstab
+    regexp: '^(\s*[^#\n]+\s+\S+\s+swap\s+.*)$'
+    replace: '# \1   # swap отключён Foxhole (DEK в RAM, docs/04 §8)'
+
+- name: Маскировать цели сна/гибернации (образ RAM не должен попасть на диск)
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    masked: true
+  loop: "{{ baseline_sleep_targets }}"
+
+- name: Найти zram-swap юниты (если установлены)
+  ansible.builtin.find:
+    paths:
+      - /usr/lib/systemd/system
+      - /lib/systemd/system
+      - /etc/systemd/system
+    patterns:
+      - "systemd-zram-setup@*.service"
+      - "zramswap.service"
+  register: foxhole_zram_units
+
+- name: Маскировать zram-swap (RAM-своп — лишняя поверхность для plaintext)
+  ansible.builtin.systemd_service:
+    name: "{{ item.path | basename }}"
+    masked: true
+  loop: "{{ foxhole_zram_units.files }}"
+  loop_control:
+    label: "{{ item.path | basename }}"

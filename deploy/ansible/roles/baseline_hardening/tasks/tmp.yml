@@ -1,0 +1,16 @@
+---
+- name: /tmp как tmpfs (noexec,nosuid,nodev)
+  ansible.posix.mount:
+    path: /tmp
+    src: tmpfs
+    fstype: tmpfs
+    opts: "rw,nosuid,nodev,noexec,size=512M,mode=1777"
+    state: mounted
+
+- name: /dev/shm (noexec,nosuid,nodev)
+  ansible.posix.mount:
+    path: /dev/shm
+    src: tmpfs
+    fstype: tmpfs
+    opts: "rw,nosuid,nodev,noexec"
+    state: mounted

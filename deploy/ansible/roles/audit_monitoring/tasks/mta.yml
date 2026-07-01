@@ -1,0 +1,18 @@
+---
+- name: Удалить MTA (если remove_mta=true)
+  ansible.builtin.apt:
+    name:
+      - postfix
+      - sendmail
+      - sendmail-bin
+    state: absent
+    purge: true
+    autoremove: true
+  when: remove_mta | bool
+
+- name: Напоминание про MTA (по умолчанию оставлен loopback-only)
+  ansible.builtin.debug:
+    msg: >-
+      MTA не удалён (remove_mta=false). Debian-exim4 по умолчанию слушает только loopback —
+      наружу почта не уходит. Self-check проверит, что нет нелокальных листенеров.
+  when: not (remove_mta | bool)

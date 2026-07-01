@@ -1,0 +1,10 @@
+---
+# Включать Tor seccomp-sandbox. Если на конкретном ядре tor не стартует — false (с обоснованием).
+tor_sandbox: true
+# Client-auth для SSH-onion (сетевой второй фактор для админ-доступа).
+ssh_onion_client_auth: true
+# Ключ подписи репозитория Tor Project (армированный .asc).
+tor_signing_key_url: "https://deb.torproject.org/torproject.org/A3C4F0F979CAA22CDBA8F512EE8CBC9E886DDD89.asc"
+tor_signing_key_path: /etc/apt/keyrings/deb.torproject.org.asc
+# Таймаут ожидания публикации onion hostname (сек).
+tor_hostname_wait_timeout: 90

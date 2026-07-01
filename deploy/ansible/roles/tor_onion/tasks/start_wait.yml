@@ -1,0 +1,20 @@
+---
+- name: Применить изменения tor немедленно (flush handlers)
+  ansible.builtin.meta: flush_handlers
+
+- name: Включить и запустить tor@default
+  ansible.builtin.systemd_service:
+    name: tor@default
+    enabled: true
+    state: started
+
+- name: Дождаться публикации onion hostname (foxhole)
+  ansible.builtin.wait_for:
+    path: "{{ onion_hs_dir }}/hostname"
+    timeout: "{{ tor_hostname_wait_timeout }}"
+
+- name: Дождаться публикации onion hostname (SSH)
+  ansible.builtin.wait_for:
+    path: "{{ ssh_hs_dir }}/hostname"
+    timeout: "{{ tor_hostname_wait_timeout }}"
+  when: ssh_onion_enabled | bool

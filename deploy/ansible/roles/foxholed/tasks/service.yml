@@ -1,0 +1,16 @@
+---
+- name: Systemd-юнит foxholed (расширенная песочница)
+  ansible.builtin.template:
+    src: foxholed.service.j2
+    dest: /etc/systemd/system/foxholed.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart foxholed
+
+- name: Включить и запустить foxholed
+  ansible.builtin.systemd_service:
+    name: foxholed
+    enabled: true
+    state: started
+    daemon_reload: true

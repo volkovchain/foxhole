@@ -1,0 +1,21 @@
+---
+- name: Обновить кэш apt
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Установить пакеты хардненга
+  ansible.builtin.apt:
+    name: "{{ baseline_install_packages }}"
+    state: present
+
+- name: Удалить лишние пакеты (минимизация поверхности)
+  ansible.builtin.apt:
+    name: "{{ baseline_purge_packages }}"
+    state: absent
+    purge: true
+
+- name: Автоудаление осиротевших зависимостей
+  ansible.builtin.apt:
+    autoremove: true
+    purge: true

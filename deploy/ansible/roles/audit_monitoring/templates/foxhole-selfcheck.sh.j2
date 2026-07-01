@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# {{ ansible_managed }}
+# Foxhole self-check: проверка ключевых инвариантов модели угроз. Запуск: sudo foxhole-selfcheck
+set -u
+
+PASS=0
+FAIL=0
+ok()   { printf '  \033[32mPASS\033[0m %s\n' "$1"; PASS=$((PASS+1)); }
+bad()  { printf '  \033[31mFAIL\033[0m %s\n' "$1"; FAIL=$((FAIL+1)); }
+note() { printf '  ---- %s\n' "$1"; }
+
+echo "== Foxhole self-check =="
+
+# 1) foxholed слушает ТОЛЬКО loopback
+listen="$(ss -H -ltnp 2>/dev/null)"
+if grep -q "127.0.0.1:{{ foxhole_listen_port }}" <<<"$listen" \
+   && ! grep -Eq "(0\.0\.0\.0|\[::\]|\*):{{ foxhole_listen_port }}" <<<"$listen"; then
+  ok "foxholed слушает только 127.0.0.1:{{ foxhole_listen_port }}"
+else
+  bad "foxholed НЕ только на loopback (порт {{ foxhole_listen_port }})"
+fi
+
+# 2) swap пуст
+if [ -z "$(swapon --noheadings --show=NAME 2>/dev/null)" ]; then
+  ok "swap выключен"
+else
+  bad "swap активен — секреты могут утечь в своп"
+fi
+
+# 3) гибернация замаскирована
+if [ "$(systemctl is-enabled hibernate.target 2>/dev/null)" = "masked" ]; then
+  ok "hibernate.target замаскирован"
+else
+  bad "hibernate.target не замаскирован"
+fi
+
+# 4) core dumps выключены
+if [ "$(sysctl -n fs.suid_dumpable 2>/dev/null)" = "0" ]; then
+  ok "fs.suid_dumpable=0 (core dumps off)"
+else
+  bad "fs.suid_dumpable != 0"
+fi
+
+# 5) AppArmor активен
+if aa-status --enabled 2>/dev/null; then
+  ok "AppArmor активен"
+else
+  bad "AppArmor не активен"
+fi
+
+# 6) nftables: default-deny на input
+if nft list table inet foxhole >/dev/null 2>&1; then
+  if nft list chain inet foxhole input 2>/dev/null | grep -q "policy drop"; then
+    ok "nftables input policy drop"
+  else
+    bad "nftables input policy не drop"
+  fi
+else
+  bad "таблица nftables inet foxhole отсутствует"
+fi
+
+# 7) ptrace_scope
+if [ "$(sysctl -n kernel.yama.ptrace_scope 2>/dev/null)" = "2" ]; then
+  ok "kernel.yama.ptrace_scope=2"
+else
+  bad "ptrace_scope != 2"
+fi
+
+# 8) сервисы активны
+for svc in tor@default foxholed; do
+  if [ "$(systemctl is-active "$svc" 2>/dev/null)" = "active" ]; then
+    ok "$svc active"
+  else
+    bad "$svc не active"
+  fi
+done
+
+# 9) onion опубликован
+if [ -f "{{ onion_hs_dir }}/hostname" ]; then
+  ok "foxhole onion: $(cat {{ onion_hs_dir }}/hostname)"
+else
+  bad "foxhole onion hostname отсутствует"
+fi
+{% if ssh_onion_enabled %}
+if [ -f "{{ ssh_hs_dir }}/hostname" ]; then
+  ok "SSH onion: $(cat {{ ssh_hs_dir }}/hostname)"
+else
+  bad "SSH onion hostname отсутствует"
+fi
+{% endif %}
+
+# 10) обзор нелокальных листенеров
+nonlocal="$(ss -H -ltn 2>/dev/null | grep -Eo '(0\.0\.0\.0|\[::\]|\*):[0-9]+' | sort -u)"
+[ -n "$nonlocal" ] && note "нелокальные листенеры (sshd:22 ожидаем только в bootstrap): $nonlocal"
+
+echo "== Итог: PASS=$PASS FAIL=$FAIL =="
+[ "$FAIL" -eq 0 ]

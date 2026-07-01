@@ -1,0 +1,15 @@
+---
+galaxy_info:
+  role_name: tor_onion
+  author: Foxhole owner
+  description: Tor (официальный репо) + onion v3 для foxholed и SSH, client-auth, hardened torrc
+  license: MIT
+  min_ansible_version: "2.15"
+  platforms:
+    - name: Debian
+      versions:
+        - bookworm
+    - name: Ubuntu
+      versions:
+        - noble
+dependencies: []

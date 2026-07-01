@@ -1,0 +1,21 @@
+---
+- name: AppArmor включён и запущен
+  ansible.builtin.systemd_service:
+    name: apparmor
+    enabled: true
+    state: started
+
+- name: Проверить статус AppArmor (должен быть активен)
+  ansible.builtin.command: aa-status --enabled
+  register: foxhole_aa_enabled
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Предупредить, если AppArmor не активен
+  ansible.builtin.debug:
+    msg: >-
+      ВНИМАНИЕ: AppArmor не активен (aa-status --enabled rc={{ foxhole_aa_enabled.rc }}).
+      Профиль foxholed не будет применён. Проверьте, что в GRUB включён apparmor=1 security=apparmor,
+      и перезагрузите хост.
+  when: foxhole_aa_enabled.rc | default(1) != 0

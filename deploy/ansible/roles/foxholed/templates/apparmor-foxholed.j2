@@ -1,0 +1,40 @@
+# {{ ansible_managed }}
+# AppArmor-профиль foxholed — defense-in-depth поверх systemd-песочницы.
+# По умолчанию загружается в режиме complain (логирует, не ломает). После проверки
+# `journalctl -k | grep -i 'apparmor.*foxholed'` на отсутствие DENIED — enforce.
+#include <tunables/global>
+
+profile foxholed {{ foxhole_bin_path }} flags=(attach_disconnected,mediate_deleted) {
+  #include <abstractions/base>
+  #include <abstractions/nameservice>
+
+  capability ipc_lock,
+
+  # Сеть: исходящий TCP к локальному Tor SOCKS + приём rendezvous от локального Tor.
+  network inet stream,
+  network inet6 stream,
+  network unix stream,
+
+  # Сам бинарь (чтение + mmap для исполнения).
+  {{ foxhole_bin_path }} mr,
+
+  # Данные контура: чтение/запись + файловые блокировки (BoltDB).
+  {{ foxhole_data_dir }}/ rw,
+  {{ foxhole_data_dir }}/** rwkl,
+
+  # Минимально нужное из системы.
+  /etc/ssl/certs/ r,
+  /etc/ssl/certs/** r,
+  @{PROC}/sys/kernel/random/uuid r,
+  owner @{PROC}/@{pid}/maps r,
+  owner @{PROC}/@{pid}/cmdline r,
+  owner @{PROC}/@{pid}/stat r,
+  /sys/kernel/mm/transparent_hugepage/hpage_pmd_size r,
+
+  # Явные запреты (поверх systemd Protect*).
+  deny /etc/shadow r,
+  deny /etc/gshadow r,
+  deny ptrace,
+  deny mount,
+  deny /root/** rwklx,
+}

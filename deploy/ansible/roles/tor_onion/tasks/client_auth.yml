@@ -1,0 +1,74 @@
+---
+# --- foxhole onion (web-UI) -------------------------------------------------
+- name: Каталог authorized_clients (foxhole onion)
+  ansible.builtin.file:
+    path: "{{ onion_hs_dir }}/authorized_clients"
+    state: directory
+    owner: "{{ tor_user }}"
+    group: "{{ tor_user }}"
+    mode: "0700"
+  when: onion_client_auth_enabled | bool
+
+- name: Проверить наличие client-auth (foxhole onion)
+  ansible.builtin.stat:
+    path: "{{ onion_hs_dir }}/authorized_clients/owner.auth"
+  register: foxhole_onion_auth
+  when: onion_client_auth_enabled | bool
+
+- name: Прочитать foxhole onion-адрес
+  ansible.builtin.slurp:
+    src: "{{ onion_hs_dir }}/hostname"
+  register: foxhole_onion_host
+  when: onion_client_auth_enabled | bool
+
+- name: Сгенерировать client-auth (foxhole onion)
+  ansible.builtin.include_tasks: gen_client_auth.yml
+  vars:
+    ca_name: foxhole
+    ca_hs_dir: "{{ onion_hs_dir }}"
+    ca_onion_address: "{{ (foxhole_onion_host.content | b64decode | trim) | replace('.onion', '') }}"
+  when:
+    - onion_client_auth_enabled | bool
+    - not (foxhole_onion_auth.stat.exists | default(false))
+
+# --- SSH onion (Tor-only административный доступ) ----------------------------
+- name: Каталог authorized_clients (SSH onion)
+  ansible.builtin.file:
+    path: "{{ ssh_hs_dir }}/authorized_clients"
+    state: directory
+    owner: "{{ tor_user }}"
+    group: "{{ tor_user }}"
+    mode: "0700"
+  when:
+    - ssh_onion_enabled | bool
+    - ssh_onion_client_auth | bool
+
+- name: Проверить наличие client-auth (SSH onion)
+  ansible.builtin.stat:
+    path: "{{ ssh_hs_dir }}/authorized_clients/owner.auth"
+  register: foxhole_ssh_auth
+  when:
+    - ssh_onion_enabled | bool
+    - ssh_onion_client_auth | bool
+
+- name: Прочитать SSH onion-адрес
+  ansible.builtin.slurp:
+    src: "{{ ssh_hs_dir }}/hostname"
+  register: foxhole_ssh_host
+  when:
+    - ssh_onion_enabled | bool
+    - ssh_onion_client_auth | bool
+
+- name: Сгенерировать client-auth (SSH onion)
+  ansible.builtin.include_tasks: gen_client_auth.yml
+  vars:
+    ca_name: ssh
+    ca_hs_dir: "{{ ssh_hs_dir }}"
+    ca_onion_address: "{{ (foxhole_ssh_host.content | b64decode | trim) | replace('.onion', '') }}"
+  when:
+    - ssh_onion_enabled | bool
+    - ssh_onion_client_auth | bool
+    - not (foxhole_ssh_auth.stat.exists | default(false))
+
+- name: Применить client-auth (перезапуск tor, если ключи добавлены)
+  ansible.builtin.meta: flush_handlers
