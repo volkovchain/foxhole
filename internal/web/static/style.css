@@ -107,6 +107,11 @@ dl.fields dd { margin: 0; }
 .secret-box, details { margin: .8rem 0; }
 summary { cursor: pointer; color: var(--accent); }
 input.secret { font-size: 1rem; margin-top: .5rem; }
+
+/* поле + кнопка (генерация/копирование) в одну строку; на узком окне кнопка переносится */
+.field-with-btn { display: flex; gap: .5rem; align-items: stretch; margin-top: .3rem; flex-wrap: wrap; }
+.field-with-btn input { flex: 1; min-width: 12rem; margin: 0; }
+.field-with-btn .btn { white-space: nowrap; }
 ul.history { margin: .6rem 0 0; padding-left: 1.1rem; }
 ul.history code { background: var(--panel2); padding: .05rem .3rem; border-radius: 4px; }
 

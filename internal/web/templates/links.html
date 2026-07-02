@@ -35,6 +35,8 @@
       <td class="linkcell"><a href="{{.URL}}" target="_blank" rel="noreferrer noopener">{{.URL}}</a></td>
       <td class="tags">{{range .Tags}}<a href="/links?tag={{.}}" class="tag">{{.}}</a> {{end}}</td>
       <td class="rowactions">
+        {{/* Копирование URL — прогрессивное улучшение; без JS адрес копируется из ссылки вручную. */}}
+        <button type="button" class="btn ghost" data-copy-text="{{.URL}}">Копировать</button>
         <a class="btn ghost" href="/links/{{.ID}}/edit">Изменить</a>
         <form method="post" action="/links/{{.ID}}/delete" class="inline">
           <input type="hidden" name="csrf" value="{{$.CSRF}}">

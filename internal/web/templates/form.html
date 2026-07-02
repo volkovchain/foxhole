@@ -15,7 +15,13 @@
   <label>Теги (через запятую)<input type="text" name="tags" value="{{.Form.Tags}}"></label>
   <label>Заметки<textarea name="notes" rows="3">{{.Form.Notes}}</textarea></label>
   <label>Период ротации, дней (0 = нет)<input type="number" name="rotation_days" min="0" value="{{.Form.RotationDays}}"></label>
-  <label>Секрет<input type="text" name="secret" value="{{.Form.Secret}}" autocomplete="off" required></label>
+  <label>Секрет
+    <span class="field-with-btn">
+      <input id="secret" type="text" name="secret" value="{{.Form.Secret}}" autocomplete="off" required>
+      {{/* Генерация — прогрессивное улучшение: без JS кнопка ничего не делает, секрет вводится вручную. */}}
+      <button type="button" class="btn ghost" data-genpw="secret">Сгенерировать</button>
+    </span>
+  </label>
   <button type="submit">{{.Form.SubmitLabel}}</button>
 </form>
 {{end}}

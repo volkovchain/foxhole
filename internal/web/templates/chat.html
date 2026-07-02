@@ -2,7 +2,9 @@
 {{/* Прогрессивное улучшение: с JS live-обновления ведёт /app.js (без перезагрузки, поле ввода
      и скролл сохраняются). Без JS — прежний meta-refresh в <noscript> (тред/комната обновляются
      перезагрузкой каждые 15 с). Критичные пути (вход, сейф) остаются вовсе без JS. */}}
-{{define "head"}}{{if .Selected}}<noscript><meta http-equiv="refresh" content="15"></noscript>{{end}}<script src="/app.js" defer></script>{{end}}
+{{/* /app.js подключается в layout для всех авторизованных страниц; здесь — только noscript-фолбэк
+     live-обновлений открытого треда/комнаты (meta-refresh). */}}
+{{define "head"}}{{if .Selected}}<noscript><meta http-equiv="refresh" content="15"></noscript>{{end}}{{end}}
 {{define "content"}}
 <div class="chat{{if .Selected}} has-thread{{end}}" data-account="{{.ActiveAccount}}">
 
