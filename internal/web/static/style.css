@@ -145,3 +145,30 @@ label.check input { width: auto; margin: 0; }
 .dot { color: var(--muted); font-size: .8rem; }
 .dot.on { color: #6f9f55; }
 ul.contacts .jid { flex: 0; }
+
+/* --- единый экран чата: список + открытый тред/комната --- */
+.chat { display: grid; grid-template-columns: minmax(240px, 320px) 1fr; gap: 1.4rem; align-items: start; }
+.chat-list { min-width: 0; border-right: 1px solid var(--line); padding-right: 1.2rem; }
+.chat-list h2 { font-size: .9rem; margin: 1.1rem 0 .5rem; }
+.chat-status { display: flex; align-items: center; gap: .6rem; margin-bottom: .6rem; flex-wrap: wrap; }
+.chat-list .convs li { padding-left: .3rem; padding-right: .3rem; }
+.chat-list .convs li.active { background: var(--panel2); border-radius: 6px; }
+/* формы в узкой колонке списка складываются вертикально */
+.chat-list .newconv { flex-wrap: wrap; }
+.chat-list .newconv input, .chat-list .newconv button { flex: 1 1 100%; width: auto; margin: 0; }
+
+.chat-main { min-width: 0; }
+.pane-head { display: flex; align-items: center; gap: .7rem; margin: 0 0 .6rem; flex-wrap: wrap; }
+.pane-title { flex: 1; word-break: break-all; }
+.pane-head .back { display: none; } /* на широком экране список уже виден слева */
+.empty { padding: 2.5rem 1rem; text-align: center; }
+.center { text-align: center; }
+
+/* узкое окно (Tor Browser по умолчанию / мобильный): одна панель за раз */
+@media (max-width: 720px) {
+  .chat { grid-template-columns: 1fr; }
+  .chat.has-thread .chat-list { display: none; }
+  .chat:not(.has-thread) .chat-main { display: none; }
+  .chat-list { border-right: none; padding-right: 0; }
+  .pane-head .back { display: inline; }
+}

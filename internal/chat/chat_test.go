@@ -54,6 +54,44 @@ func TestAccountCRUD(t *testing.T) {
 	}
 }
 
+func TestMessagesAfter(t *testing.T) {
+	s, _, _ := tmpStore(t)
+	base := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	m1, _ := s.AppendOutgoing("a", "bob@x", "один", base)
+	m2, _ := s.AppendIncoming("a", "bob@x", "два", base.Add(time.Second))
+	m3, _ := s.AppendOutgoing("a", "bob@x", "три", base.Add(2*time.Second))
+	// шум: другой собеседник и групповое — не должны попадать
+	_, _ = s.AppendIncoming("a", "carol@x", "чужое", base.Add(3*time.Second))
+	_, _ = s.AppendRoomMessage("a", "bob@x", "n", "групповое", false, base.Add(4*time.Second))
+
+	// пустой курсор — весь хвост 1:1 по порядку
+	all := s.MessagesAfter("a", "bob@x", false, "", 0)
+	if len(all) != 3 || all[0].ID != m1.ID || all[2].ID != m3.ID {
+		t.Fatalf("весь хвост: %+v", all)
+	}
+	// после m1 — только m2, m3
+	after := s.MessagesAfter("a", "bob@x", false, m1.ID, 0)
+	if len(after) != 2 || after[0].ID != m2.ID || after[1].ID != m3.ID {
+		t.Fatalf("после m1: %+v", after)
+	}
+	// после последнего — пусто
+	if got := s.MessagesAfter("a", "bob@x", false, m3.ID, 0); len(got) != 0 {
+		t.Fatalf("после последнего ожидалось пусто: %+v", got)
+	}
+	// неизвестный курсор — весь хвост (клиент дедуплицирует)
+	if got := s.MessagesAfter("a", "bob@x", false, "deadbeef", 0); len(got) != 3 {
+		t.Fatalf("неизвестный курсор → весь хвост, получено %d", len(got))
+	}
+	// limit подрезает до последних N
+	if got := s.MessagesAfter("a", "bob@x", false, "", 2); len(got) != 2 || got[0].ID != m2.ID {
+		t.Fatalf("limit=2: %+v", got)
+	}
+	// room=true изолирован от 1:1
+	if got := s.MessagesAfter("a", "bob@x", true, "", 0); len(got) != 1 || !got[0].Room {
+		t.Fatalf("групповой тред: %+v", got)
+	}
+}
+
 func TestMessagePersistRoundTrip(t *testing.T) {
 	s, path, dek := tmpStore(t)
 	a, _ := s.AddAccount(Account{JID: "me@x", Password: "p"})

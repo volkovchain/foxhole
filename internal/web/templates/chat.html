@@ -1,156 +1,140 @@
-{{define "title"}}Чат{{end}}
+{{define "title"}}{{if .Peer}}{{.Peer}}{{else if .Room}}{{.Room}}{{else}}Чат{{end}}{{end}}
+{{/* Прогрессивное улучшение: с JS live-обновления ведёт /app.js (без перезагрузки, поле ввода
+     и скролл сохраняются). Без JS — прежний meta-refresh в <noscript> (тред/комната обновляются
+     перезагрузкой каждые 15 с). Критичные пути (вход, сейф) остаются вовсе без JS. */}}
+{{define "head"}}{{if .Selected}}<noscript><meta http-equiv="refresh" content="15"></noscript>{{end}}<script src="/app.js" defer></script>{{end}}
 {{define "content"}}
-<h1>Чат</h1>
+<div class="chat{{if .Selected}} has-thread{{end}}" data-account="{{.ActiveAccount}}">
 
-<section class="card narrow">
-  <h2>Учётные записи XMPP</h2>
-  {{if .Accounts}}
-  <ul class="accounts">
-    {{range .Accounts}}
-    <li>
-      <span class="jid">{{.JID}}{{if .UseTor}} <span class="tag">tor</span>{{end}}</span>
-      {{if eq .ID $.ActiveAccount}}
-        <span class="tag ok">{{$.ConnStatus}}</span>
-        <form method="post" action="/chat/disconnect" class="inline">
-          <input type="hidden" name="csrf" value="{{$.CSRF}}"><button class="linkbtn">отключить</button>
-        </form>
+  <aside class="chat-list">
+    <div class="chat-status">
+      {{if .ActiveAccount}}
+        <span class="tag ok">{{.ConnStatus}}</span>
+        <a href="/settings" class="muted small">учётки</a>
+      {{else if .Accounts}}
+        <span class="tag warn">не подключено</span>
+        <a href="/settings" class="muted small">подключить →</a>
       {{else}}
-        <form method="post" action="/chat/connect" class="inline">
-          <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="account" value="{{.ID}}">
-          <button class="linkbtn">подключить</button>
-        </form>
+        <span class="muted small">нет учёток — <a href="/settings">добавьте в Настройках</a></span>
       {{end}}
-      <form method="post" action="/chat/account/delete" class="inline">
-        <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="account" value="{{.ID}}">
-        <button class="linkbtn danger" title="удалить">×</button>
-      </form>
-    </li>
-    {{end}}
-  </ul>
-  {{else}}<p class="muted">Учёток нет — добавьте ниже.</p>{{end}}
+    </div>
 
-  <details{{if not .Accounts}} open{{end}}>
-    <summary>+ Добавить учётку</summary>
-    <form method="post" action="/chat/account" autocomplete="off">
-      <input type="hidden" name="csrf" value="{{.CSRF}}">
-      <label>JID<input name="jid" placeholder="you@jabber.example" required></label>
-      <label>Пароль<input type="password" name="password" autocomplete="off"></label>
-      <label>Сервер (опц., напр. xxx.onion)<input name="server"></label>
-      <label>Порт<input type="number" name="port" value="5222"></label>
-      <label class="check"><input type="checkbox" name="use_tor" value="1" checked> через Tor</label>
-      <button type="submit">Добавить</button>
-    </form>
-  </details>
-</section>
-
-{{if .ActiveAccount}}
-<section class="card">
-  <h2>Контакты</h2>
-
-  {{if .Pending}}
-  <div class="otr otr-off">
-    <p><strong>Запросы на добавление</strong></p>
-    <ul class="convs">
-      {{range .Pending}}
-      <li>
-        <span class="jid">{{.}}</span>
-        <form method="post" action="/chat/contact/approve" class="inline">
-          <input type="hidden" name="csrf" value="{{$.CSRF}}">
-          <input type="hidden" name="account" value="{{$.ActiveAccount}}">
-          <input type="hidden" name="jid" value="{{.}}">
-          <button class="linkbtn">принять</button>
-        </form>
-        <form method="post" action="/chat/contact/deny" class="inline">
-          <input type="hidden" name="csrf" value="{{$.CSRF}}">
-          <input type="hidden" name="account" value="{{$.ActiveAccount}}">
-          <input type="hidden" name="jid" value="{{.}}">
-          <button class="linkbtn danger">отклонить</button>
-        </form>
-      </li>
+    {{if .ActiveAccount}}
+      {{if .Pending}}
+      <div class="otr otr-off">
+        <p><strong>Запросы на добавление</strong></p>
+        <ul class="convs">
+          {{range .Pending}}
+          <li>
+            <span class="jid">{{.}}</span>
+            <form method="post" action="/chat/contact/approve" class="inline">
+              <input type="hidden" name="csrf" value="{{$.CSRF}}">
+              <input type="hidden" name="account" value="{{$.ActiveAccount}}">
+              <input type="hidden" name="jid" value="{{.}}">
+              <button class="linkbtn">принять</button>
+            </form>
+            <form method="post" action="/chat/contact/deny" class="inline">
+              <input type="hidden" name="csrf" value="{{$.CSRF}}">
+              <input type="hidden" name="account" value="{{$.ActiveAccount}}">
+              <input type="hidden" name="jid" value="{{.}}">
+              <button class="linkbtn danger">отклонить</button>
+            </form>
+          </li>
+          {{end}}
+        </ul>
+      </div>
       {{end}}
-    </ul>
-  </div>
-  {{end}}
 
-  {{if .Contacts}}
-  <ul class="convs contacts">
-    {{range .Contacts}}
-    <li>
-      <span class="dot {{if .Online}}on{{end}}" title="{{if .Online}}онлайн{{else}}офлайн{{end}}">●</span>
-      <a href="/chat/thread?account={{$.ActiveAccount}}&amp;peer={{.JID}}">{{if .Name}}{{.Name}}{{else}}{{.JID}}{{end}}</a>
-      <span class="muted small last">{{if .Status}}{{.Status}}{{else}}{{.JID}} · {{.Subscription}}{{end}}</span>
-      <form method="post" action="/chat/contact/remove" class="inline">
-        <input type="hidden" name="csrf" value="{{$.CSRF}}">
-        <input type="hidden" name="account" value="{{$.ActiveAccount}}">
-        <input type="hidden" name="jid" value="{{.JID}}">
-        <button class="linkbtn danger" title="удалить">×</button>
+      <h2>Контакты</h2>
+      {{if .Contacts}}
+      <ul class="convs contacts">
+        {{range .Contacts}}
+        <li data-contact="{{.JID}}"{{if and (eq $.Selected "peer") (eq .JID $.Peer)}} class="active"{{end}}>
+          <span class="dot {{if .Online}}on{{end}}" title="{{if .Online}}онлайн{{else}}офлайн{{end}}">●</span>
+          <a href="/chat?account={{$.ActiveAccount}}&amp;peer={{.JID}}">{{if .Name}}{{.Name}}{{else}}{{.JID}}{{end}}</a>
+          <span class="muted small last">{{if .Status}}{{.Status}}{{else}}{{.JID}} · {{.Subscription}}{{end}}</span>
+          <form method="post" action="/chat/contact/remove" class="inline">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="account" value="{{$.ActiveAccount}}">
+            <input type="hidden" name="jid" value="{{.JID}}">
+            <button class="linkbtn danger" title="удалить">×</button>
+          </form>
+        </li>
+        {{end}}
+      </ul>
+      {{else}}<p class="muted small">Контактов нет. Добавьте ниже — собеседнику придёт запрос на подписку.</p>{{end}}
+      <form method="post" action="/chat/contact/add" class="newconv" autocomplete="off">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <input type="hidden" name="account" value="{{.ActiveAccount}}">
+        <input name="jid" placeholder="контакт@сервер" required>
+        <input name="name" placeholder="имя (опц.)">
+        <button type="submit">Добавить</button>
       </form>
-    </li>
-    {{end}}
-  </ul>
-  {{else}}<p class="muted">Контактов нет. Добавьте ниже — собеседнику придёт запрос на подписку.</p>{{end}}
 
-  <form method="post" action="/chat/contact/add" class="newconv" autocomplete="off">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <input type="hidden" name="account" value="{{.ActiveAccount}}">
-    <input name="jid" placeholder="контакт@сервер" required>
-    <input name="name" placeholder="имя (опц.)">
-    <button type="submit">Добавить контакт</button>
-  </form>
-</section>
-
-<section class="card">
-  <h2>Диалоги</h2>
-  {{if .Conversations}}
-  <ul class="convs">
-    {{range .Conversations}}
-    <li>
-      <a href="/chat/thread?account={{$.ActiveAccount}}&amp;peer={{.Peer}}">{{.Peer}}</a>
-      {{if .Unread}}<span class="tag warn">{{.Unread}}</span>{{end}}
-      <span class="muted small last">{{if .LastOut}}→ {{end}}{{.LastBody}}</span>
-    </li>
-    {{end}}
-  </ul>
-  {{else}}<p class="muted">Пока нет диалогов.</p>{{end}}
-
-  <form method="post" action="/chat/start" class="inline newconv" autocomplete="off">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <input type="hidden" name="account" value="{{.ActiveAccount}}">
-    <input name="peer" placeholder="собеседник@сервер" required>
-    <button type="submit">Открыть диалог</button>
-  </form>
-</section>
-
-<section class="card">
-  <h2>Комнаты (групповые чаты)</h2>
-  {{if .Rooms}}
-  <ul class="convs">
-    {{range .Rooms}}
-    <li>
-      <a href="/chat/room?account={{$.ActiveAccount}}&amp;room={{.JID}}">{{.JID}}</a>
-      {{if .Unread}}<span class="tag warn">{{.Unread}}</span>{{end}}
-      <span class="muted small last">{{if .LastBody}}{{if .LastNick}}{{.LastNick}}: {{end}}{{.LastBody}}{{else}}нет сообщений{{end}}</span>
-      <form method="post" action="/chat/room/leave" class="inline">
-        <input type="hidden" name="csrf" value="{{$.CSRF}}">
-        <input type="hidden" name="account" value="{{$.ActiveAccount}}">
-        <input type="hidden" name="room" value="{{.JID}}">
-        <button class="linkbtn danger" title="выйти из комнаты">×</button>
+      <h2>Диалоги</h2>
+      {{if .Conversations}}
+      <ul class="convs">
+        {{range .Conversations}}
+        <li data-conv="{{.Peer}}"{{if and (eq $.Selected "peer") (eq .Peer $.Peer)}} class="active"{{end}}>
+          <a href="/chat?account={{$.ActiveAccount}}&amp;peer={{.Peer}}">{{.Peer}}</a>
+          {{if .Unread}}<span class="tag warn">{{.Unread}}</span>{{end}}
+          <span class="muted small last">{{if .LastOut}}→ {{end}}{{.LastBody}}</span>
+        </li>
+        {{end}}
+      </ul>
+      {{else}}<p class="muted small">Пока нет диалогов.</p>{{end}}
+      <form method="post" action="/chat/start" class="newconv" autocomplete="off">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <input type="hidden" name="account" value="{{.ActiveAccount}}">
+        <input name="peer" placeholder="собеседник@сервер" required>
+        <button type="submit">Открыть</button>
       </form>
-    </li>
-    {{end}}
-  </ul>
-  {{else}}<p class="muted">Комнат нет. Зайдите в комнату ниже.</p>{{end}}
 
-  <form method="post" action="/chat/room/join" class="newconv" autocomplete="off">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <input type="hidden" name="account" value="{{.ActiveAccount}}">
-    <input name="room" placeholder="комната@conference.сервер" required>
-    <input name="nick" placeholder="ник (опц.)">
-    <button type="submit">Зайти в комнату</button>
-  </form>
-  <p class="muted small">Групповые сообщения НЕ шифруются E2E (OMEMO отложен) — их видит сервер комнаты.</p>
-</section>
-{{else}}
-<p class="muted">Подключите учётку, чтобы вести переписку.</p>
-{{end}}
+      <h2>Комнаты</h2>
+      {{if .Rooms}}
+      <ul class="convs">
+        {{range .Rooms}}
+        <li data-room="{{.JID}}"{{if and (eq $.Selected "room") (eq .JID $.Room)}} class="active"{{end}}>
+          <a href="/chat?account={{$.ActiveAccount}}&amp;room={{.JID}}">{{.JID}}</a>
+          {{if .Unread}}<span class="tag warn">{{.Unread}}</span>{{end}}
+          <span class="muted small last">{{if .LastBody}}{{if .LastNick}}{{.LastNick}}: {{end}}{{.LastBody}}{{else}}нет сообщений{{end}}</span>
+          <form method="post" action="/chat/room/leave" class="inline">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="account" value="{{$.ActiveAccount}}">
+            <input type="hidden" name="room" value="{{.JID}}">
+            <button class="linkbtn danger" title="выйти из комнаты">×</button>
+          </form>
+        </li>
+        {{end}}
+      </ul>
+      {{else}}<p class="muted small">Комнат нет.</p>{{end}}
+      <form method="post" action="/chat/room/join" class="newconv" autocomplete="off">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <input type="hidden" name="account" value="{{.ActiveAccount}}">
+        <input name="room" placeholder="комната@conference.сервер" required>
+        <input name="nick" placeholder="ник (опц.)">
+        <button type="submit">Зайти</button>
+      </form>
+    {{else}}
+      <p class="muted">Подключите учётку в <a href="/settings">Настройках</a>, чтобы вести переписку.</p>
+    {{end}}
+  </aside>
+
+  <section class="chat-main">
+    {{if eq .Selected "peer"}}
+      {{template "threadPane" .}}
+    {{else if eq .Selected "room"}}
+      {{template "roomPane" .}}
+    {{else}}
+      <div class="empty">
+        {{if .ActiveAccount}}
+          <p class="muted">Выберите диалог, контакт или комнату слева — переписка откроется здесь.</p>
+        {{else}}
+          <p class="muted">Чат появится здесь после подключения учётки.</p>
+        {{end}}
+      </div>
+    {{end}}
+  </section>
+
+</div>
 {{end}}

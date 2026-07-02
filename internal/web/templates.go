@@ -36,6 +36,9 @@ var tplFS embed.FS
 //go:embed static/style.css
 var styleCSS []byte
 
+//go:embed static/app.js
+var appJS []byte
+
 // recordTypes — допустимые типы записей для выпадающего списка формы.
 var recordTypes = []string{
 	string(vault.TypePassword),
@@ -50,15 +53,32 @@ type templateSet struct {
 
 func parseTemplates() *templateSet {
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"login", "setup", "list", "view", "form", "settings", "chat", "thread", "room"} {
+	for _, name := range []string{"login", "setup", "list", "view", "form", "settings"} {
 		pages[name] = template.Must(template.New(name).Funcs(tplFuncs).ParseFS(tplFS,
 			"templates/layout.html", "templates/"+name+".html"))
 	}
+	// Единый экран чата: список + выбранный тред/комната на одной странице.
+	// thread.html и room.html — не самостоятельные страницы, а partial-панели
+	// (threadPane/roomPane), подключаемые внутри каркаса chat.html.
+	pages["chat"] = template.Must(template.New("chat").Funcs(tplFuncs).ParseFS(tplFS,
+		"templates/layout.html", "templates/chat.html", "templates/thread.html", "templates/room.html"))
 	return &templateSet{pages: pages}
 }
 
 func (t *templateSet) render(w io.Writer, page string, data any) error {
 	return t.pages[page].ExecuteTemplate(w, "layout", data)
+}
+
+// fragment рендерит именованный partial (напр. "msgRow"/"roomMsgRow") в строку — для live-
+// ответов чата. Рендер сообщений остаётся на сервере: единый источник истины по экранированию
+// (html/template) и формату, клиенту не нужно дублировать логику. Определения partial'ов лежат
+// в шаблонах треда/комнаты, подключённых в набор "chat".
+func (t *templateSet) fragment(name string, data any) (string, error) {
+	var b strings.Builder
+	if err := t.pages["chat"].ExecuteTemplate(&b, name, data); err != nil {
+		return "", err
+	}
+	return b.String(), nil
 }
 
 // viewData — единая модель данных для шаблонов.
@@ -88,6 +108,10 @@ type viewData struct {
 	Security      chat.SecurityState
 	Contacts      []chat.Contact
 	Pending       []string
+
+	// единый экран чата: что открыто в основной панели ("peer" | "room" | "")
+	Selected       string
+	HistoryLimited bool // история треда/комнаты подрезана до лимита
 
 	// групповые чаты (MUC)
 	Rooms      []chat.RoomConversation

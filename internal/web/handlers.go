@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"foxhole/internal/chat"
 	"foxhole/internal/contour"
 	"foxhole/internal/crypto"
 	"foxhole/internal/vault"
@@ -226,42 +227,62 @@ func (s *Server) handleRotate(w http.ResponseWriter, r *http.Request) {
 // --- настройки ---
 
 func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
-	s.withSession(w, r, func(_ *contour.Session, csrf string) {
-		s.html(w, "settings", viewData{Authed: true, CSRF: csrf})
+	s.withSession(w, r, func(sess *contour.Session, csrf string) {
+		s.html(w, "settings", s.settingsData(sess, csrf))
 	})
+}
+
+// settingsData собирает базовую модель страницы Настроек, включая управление
+// учётками XMPP (перенесено сюда из «горячего» пути чата) и текущий статус
+// соединения. Вызывается под s.mu (его держит withSession).
+func (s *Server) settingsData(sess *contour.Session, csrf string) viewData {
+	vd := viewData{Authed: true, CSRF: csrf, Accounts: sess.Chat().ListAccounts()}
+	if accID, state, _ := s.engine.Status(); state == chat.Connected {
+		vd.ActiveAccount = accID
+		vd.ConnStatus = state.String()
+	}
+	return vd
 }
 
 func (s *Server) handlePasswd(w http.ResponseWriter, r *http.Request) {
 	s.withSession(w, r, func(sess *contour.Session, csrf string) {
+		vd := s.settingsData(sess, csrf)
 		np := []byte(r.PostFormValue("new"))
 		nc := []byte(r.PostFormValue("new_confirm"))
 		defer zeroAll(np, nc)
 		if len(np) == 0 || !bytesEqual(np, nc) {
-			s.html(w, "settings", viewData{Authed: true, CSRF: csrf, Error: "пароли пусты или не совпадают"})
+			vd.Error = "пароли пусты или не совпадают"
+			s.html(w, "settings", vd)
 			return
 		}
 		if err := sess.ChangeLoginPassword(np); err != nil {
-			s.html(w, "settings", viewData{Authed: true, CSRF: csrf, Error: friendlyErr(err)})
+			vd.Error = friendlyErr(err)
+			s.html(w, "settings", vd)
 			return
 		}
-		s.html(w, "settings", viewData{Authed: true, CSRF: csrf, Flash: "Пароль входа изменён."})
+		vd.Flash = "Пароль входа изменён."
+		s.html(w, "settings", vd)
 	})
 }
 
 func (s *Server) handleSetDuress(w http.ResponseWriter, r *http.Request) {
 	s.withSession(w, r, func(sess *contour.Session, csrf string) {
+		vd := s.settingsData(sess, csrf)
 		np := []byte(r.PostFormValue("new"))
 		nc := []byte(r.PostFormValue("new_confirm"))
 		defer zeroAll(np, nc)
 		if len(np) == 0 || !bytesEqual(np, nc) {
-			s.html(w, "settings", viewData{Authed: true, CSRF: csrf, Error: "пароли пусты или не совпадают"})
+			vd.Error = "пароли пусты или не совпадают"
+			s.html(w, "settings", vd)
 			return
 		}
 		if err := sess.SetDuressPassword(np); err != nil {
-			s.html(w, "settings", viewData{Authed: true, CSRF: csrf, Error: friendlyErr(err)})
+			vd.Error = friendlyErr(err)
+			s.html(w, "settings", vd)
 			return
 		}
-		s.html(w, "settings", viewData{Authed: true, CSRF: csrf, Flash: "Duress-пароль изменён."})
+		vd.Flash = "Duress-пароль изменён."
+		s.html(w, "settings", vd)
 	})
 }
 
