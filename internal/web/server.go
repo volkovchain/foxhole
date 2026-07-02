@@ -9,6 +9,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -107,6 +108,7 @@ func NewServer(cfg Config) *Server {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /style.css", s.handleStyle)
+	mux.HandleFunc("GET /app.js", s.handleAppJS)
 	mux.HandleFunc("GET /{$}", s.handleRoot)
 	mux.HandleFunc("POST /setup", s.handleSetup)
 	mux.HandleFunc("POST /login", s.handleLogin)
@@ -126,11 +128,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /settings/duress", s.requireAuth(s.handleSetDuress))
 
 	mux.HandleFunc("GET /chat", s.requireAuth(s.handleChat))
+	// Live-обновления треда/комнаты: пассивный поллинг лёгкого JSON-эндпоинта.
+	// НЕ через requireAuth — пассивная проверка сессии НЕ продлевает idle-lock (см. ниже).
+	mux.HandleFunc("GET /chat/events", s.requireAuthPassive(s.handleChatEvents))
 	mux.HandleFunc("POST /chat/account", s.requireAuth(s.handleChatAddAccount))
 	mux.HandleFunc("POST /chat/account/delete", s.requireAuth(s.handleChatDeleteAccount))
 	mux.HandleFunc("POST /chat/connect", s.requireAuth(s.handleChatConnect))
 	mux.HandleFunc("POST /chat/disconnect", s.requireAuth(s.handleChatDisconnect))
-	mux.HandleFunc("GET /chat/thread", s.requireAuth(s.handleChatThread))
+	mux.HandleFunc("GET /chat/thread", s.requireAuth(s.handleChatThreadRedirect)) // legacy → /chat?…
 	mux.HandleFunc("POST /chat/send", s.requireAuth(s.handleChatSend))
 	mux.HandleFunc("POST /chat/start", s.requireAuth(s.handleChatStart))
 	mux.HandleFunc("POST /chat/otr/start", s.requireAuth(s.handleChatOTRStart))
@@ -143,7 +148,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /chat/contact/approve", s.requireAuth(s.handleChatContactApprove))
 	mux.HandleFunc("POST /chat/contact/deny", s.requireAuth(s.handleChatContactDeny))
 
-	mux.HandleFunc("GET /chat/room", s.requireAuth(s.handleChatRoom))
+	mux.HandleFunc("GET /chat/room", s.requireAuth(s.handleChatRoomRedirect)) // legacy → /chat?…
 	mux.HandleFunc("POST /chat/room/join", s.requireAuth(s.handleChatRoomJoin))
 	mux.HandleFunc("POST /chat/room/leave", s.requireAuth(s.handleChatRoomLeave))
 	mux.HandleFunc("POST /chat/room/send", s.requireAuth(s.handleChatRoomSend))
@@ -228,8 +233,15 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		// default-src 'none' запрещает в т.ч. любой JavaScript; стили — только свои.
-		h.Set("Content-Security-Policy",
-			"default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+		// Экран чата (/chat*) — единственное место с JS (live-обновления треда): узкий релакс
+		// CSP — script-src/connect-src только 'self' (свой /app.js + fetch на свой origin),
+		// никакого inline и никаких внешних origin. Критичные пути (вход, /vault, /setup)
+		// остаются со строгим default-src 'none' и без скриптов.
+		csp := "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+		if strings.HasPrefix(r.URL.Path, "/chat") {
+			csp = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+		}
+		h.Set("Content-Security-Policy", csp)
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("X-Frame-Options", "DENY")
@@ -254,6 +266,20 @@ func (s *Server) requireAuth(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// requireAuthPassive гейтит live-GET-эндпоинт по пассивной проверке сессии (не продлевает
+// idle-lock). При заблокированной/истёкшей сессии отвечает 401 JSON, а НЕ 303-redirect —
+// чтобы fetch-клиент распознал блокировку и сам ушёл на страницу входа (так idle-lock и
+// проявляется в UI при открытой вкладке чата). CSRF не проверяется: это read-only GET.
+func (s *Server) requireAuthPassive(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.sessionValidPassive(r) {
+			writeJSONStatus(w, http.StatusUnauthorized, map[string]string{"error": "locked"})
+			return
+		}
+		h(w, r)
+	}
+}
+
 // sessionValid проверяет cookie и idle-timeout; при успехе обновляет lastSeen.
 func (s *Server) sessionValid(r *http.Request) bool {
 	s.mu.Lock()
@@ -270,6 +296,28 @@ func (s *Server) sessionValid(r *http.Request) bool {
 		return false
 	}
 	s.lastSeen = s.now()
+	return true
+}
+
+// sessionValidPassive — как sessionValid, но НЕ продлевает сессию (не двигает lastSeen).
+// Для фоновых live-запросов (поллинг входящих): пассивная активность НЕ должна считаться
+// активностью владельца, иначе открытая вкладка чата держала бы контур разблокированным
+// вечно и idle-lock никогда бы не сработал — дыра для anti-coercion инструмента. Истечение
+// idle по-прежнему проверяется и лочит сессию (тогда поллинг получит 401 и уведёт на вход).
+func (s *Server) sessionValidPassive(r *http.Request) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sess == nil {
+		return false
+	}
+	if s.now().Sub(s.lastSeen) > s.idleTimeout {
+		s.lockLocked()
+		return false
+	}
+	c, err := r.Cookie(cookieName)
+	if err != nil || subtle.ConstantTimeCompare([]byte(c.Value), []byte(s.token)) != 1 {
+		return false
+	}
 	return true
 }
 
@@ -343,6 +391,19 @@ func (s *Server) withSession(w http.ResponseWriter, r *http.Request, fn func(*co
 	fn(s.sess, s.csrf)
 }
 
+// withSessionJSON — вариант withSession для JSON-эндпоинтов: держит s.mu на время fn
+// (сериализует доступ к store/DEK относительно idle-lock, как withSession), но при
+// отсутствии сессии отвечает 401 JSON вместо redirect. lastSeen не трогает.
+func (s *Server) withSessionJSON(w http.ResponseWriter, _ *http.Request, fn func(*contour.Session)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sess == nil {
+		writeJSONStatus(w, http.StatusUnauthorized, map[string]string{"error": "locked"})
+		return
+	}
+	fn(s.sess)
+}
+
 // --- helpers ---
 
 func (s *Server) html(w http.ResponseWriter, page string, data viewData) {
@@ -358,6 +419,14 @@ func (s *Server) html(w http.ResponseWriter, page string, data viewData) {
 func (s *Server) handleStyle(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/css; charset=utf-8")
 	w.Write(styleCSS)
+}
+
+// handleAppJS отдаёт встроенный (go:embed) клиентский скрипт live-обновлений чата. Только
+// self-hosted, без CDN. Скрипт подключается лишь на экране чата (см. templates/chat.html) и
+// не влияет на страницы, работающие вовсе без JS (вход, сейф).
+func (s *Server) handleAppJS(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+	w.Write(appJS)
 }
 
 func redirect(w http.ResponseWriter, r *http.Request, to string) {

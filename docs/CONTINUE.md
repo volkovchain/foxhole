@@ -98,6 +98,21 @@
   E2E (видно в UI комнаты). Решение зафиксировано в docs/05-roadmap.md (M4) — это один из двух
   допустимых исходов критерия M4 («OMEMO либо внедрён, либо явно отложен с обоснованием»).
 
+- **Live-обновления чата — готово**: `internal/web/static/app.js` (self-hosted, go:embed, отдаётся с
+  `/app.js`). Входящие появляются в открытом треде/комнате без перезагрузки, отправка через `fetch`
+  (поле сохраняет фокус/текст, скролл у низа), счётчики непрочитанного и presence в сайдбаре — на лету.
+  Механизм: пассивный поллинг `GET /chat/events` (~4 с), рендер сообщений фрагментами на сервере
+  (`msgRow`/`roomMsgRow`), курсор `after=<msgID>` + `Store.MessagesAfter`, дедуп по `data-id` на клиенте.
+  Отправка (`/chat/send`, `/chat/room/send`) при `X-Requested-With: fetch` отвечает JSON вместо 303.
+  **Прогрессивное улучшение:** без JS — `meta-refresh` в `<noscript>` + POST-формы; вход/сейф без JS.
+  CSP ослаблена точечно только на `/chat*` (`script-src/connect-src 'self'`; path-aware в
+  `securityHeaders`). **Пассивный поллинг НЕ продлевает idle-lock** (`sessionValidPassive`/
+  `requireAuthPassive`/`withSessionJSON`); при блокировке — 401 → на вход. **Проверено:** httptest
+  (`TestChatLiveEventsAndAjaxSend`, `TestLivePollDoesNotExtendSession`, `TestCSPRelaxedOnlyOnChat`,
+  `TestChatNoJSFallbackIntact`, `chat.TestMessagesAfter`) и **живым демоном** (curl: CSP, `/app.js`,
+  AJAX-отправка, поллинг с эхом, дедуп курсором, 401 без сессии). Открытый вопрос «SSE vs long-poll»
+  закрыт в пользу поллинга (docs/03 §7).
+
 **Следующие задачи по приоритету:**
 1. **M5:** hardening/аудит (см. docs/05) — финальная стадия (аудит крипто/duress, обнуление
    памяти, timing на разблокировке, crypto-erase на реальном носителе, CSP/Tor Browser).
@@ -114,8 +129,11 @@ go test -tags integration -race -count=1 ./internal/chat/xmpp/ ./internal/chat/o
 ```
 
 **Жёсткие правила проекта:**
-- Безопасность важнее фич. UI строго **без JavaScript** (CSP `default-src 'none'`); чат
-  обновляется `meta refresh`. CSP не ослаблять без явного решения владельца.
+- Безопасность важнее фич. UI по умолчанию **без JavaScript** (CSP `default-src 'none'`). Исключение —
+  **только чат**: live-обновления на минимальном self-hosted `/app.js` (go:embed), CSP ослаблена точечно
+  на `/chat*` (`script-src/connect-src 'self'`). Прогрессивное улучшение: без JS чат работает на
+  `meta-refresh` (`<noscript>`) + POST-формах; критичные пути (вход, сейф) — вовсе без JS. Пассивный
+  поллинг `GET /chat/events` НЕ продлевает idle-lock. Дальше CSP не ослаблять без явного решения владельца.
 - **Честность:** не выдавать непроверенный сетевой код за рабочий. Что нельзя проверить здесь —
   помечать EXPERIMENTAL и оставлять безопасный дефолт (loopback).
 - Любой секрет/ключ — только через `memguard`/zeroing. Duress-путь (crypto-erase +

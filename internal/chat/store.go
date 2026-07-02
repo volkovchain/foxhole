@@ -299,6 +299,38 @@ func (s *Store) Thread(account, peer string) []Message {
 	return out
 }
 
+// MessagesAfter возвращает сообщения треда (1:1 при room=false, комнаты при room=true) строго
+// ПОСЛЕ сообщения с afterID — по позиции в отсортированном по времени порядке. Если afterID пуст
+// или не найден (например, история подрезана на клиенте), возвращает весь хвост, но не более
+// последних limit (limit<=0 — без ограничения). Курсор по ID устойчивее курсора по времени
+// (одинаковые метки), а вызывающий дедуплицирует по ID, поэтому перекрытие безопасно.
+func (s *Store) MessagesAfter(account, peer string, room bool, afterID string, limit int) []Message {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []Message
+	for _, m := range s.messages {
+		if m.Room != room {
+			continue
+		}
+		if m.Account == account && strings.EqualFold(m.Peer, peer) {
+			out = append(out, m)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Time.Before(out[j].Time) })
+	if afterID != "" {
+		for i, m := range out {
+			if m.ID == afterID {
+				out = out[i+1:]
+				break
+			}
+		}
+	}
+	if limit > 0 && len(out) > limit {
+		out = out[len(out)-limit:]
+	}
+	return out
+}
+
 // Conversations возвращает сводки диалогов 1:1 учётки, отсортированные по убыванию времени.
 // Групповые чаты сюда не входят — для них RoomConversations.
 func (s *Store) Conversations(account string) []Conversation {
