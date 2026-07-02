@@ -172,3 +172,9 @@ ul.contacts .jid { flex: 0; }
   .chat-list { border-right: none; padding-right: 0; }
   .pane-head .back { display: inline; }
 }
+
+/* раздел «Ссылки» */
+.list td.linkcell a { word-break: break-all; }
+.list td.rowactions { white-space: nowrap; text-align: right; }
+.list td.rowactions .btn { margin-right: .4rem; }
+.list tr.noterow td { border-bottom: 1px solid var(--line); padding-top: 0; }

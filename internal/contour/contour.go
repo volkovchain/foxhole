@@ -13,6 +13,7 @@ import (
 
 	"foxhole/internal/chat"
 	"foxhole/internal/crypto"
+	"foxhole/internal/links"
 	"foxhole/internal/vault"
 )
 
@@ -33,6 +34,7 @@ func New(dir string) *Contour {
 func (c *Contour) keystorePath() string { return filepath.Join(c.Dir, "keystore.bin") }
 func (c *Contour) vaultPath() string    { return filepath.Join(c.Dir, "vault.dat") }
 func (c *Contour) chatPath() string     { return filepath.Join(c.Dir, "chat.dat") }
+func (c *Contour) linksPath() string    { return filepath.Join(c.Dir, "links.dat") }
 
 // Exists сообщает, инициализирован ли контур.
 func (c *Contour) Exists() bool {
@@ -61,6 +63,9 @@ func (c *Contour) Init(login, duress []byte) error {
 	if _, err := chat.Create(c.chatPath(), dek); err != nil {
 		return err
 	}
+	if _, err := links.Create(c.linksPath(), dek); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -80,6 +85,7 @@ type Session struct {
 	dek    *memguard.LockedBuffer
 	vlt    *vault.Vault
 	cht    *chat.Store
+	lnk    *links.Store
 	duress bool
 }
 
@@ -110,12 +116,18 @@ func (c *Contour) Unlock(password []byte) (*Session, Outcome, error) {
 			buf.Destroy()
 			return nil, Wrong, err
 		}
-		return &Session{c: c, ks: ks, dek: buf, vlt: vlt, cht: cht}, Normal, nil
+		lnk, err := links.OpenOrCreate(c.linksPath(), buf.Bytes())
+		if err != nil {
+			buf.Destroy()
+			return nil, Wrong, err
+		}
+		return &Session{c: c, ks: ks, dek: buf, vlt: vlt, cht: cht, lnk: lnk}, Normal, nil
 
 	case crypto.Duress:
 		_ = ks.Destroy()
 		_ = crypto.SecureDelete(c.vaultPath())
 		_ = crypto.SecureDelete(c.chatPath())
+		_ = crypto.SecureDelete(c.linksPath()) // критично: ссылки — актив под duress crypto-erase
 		decoy := make([]byte, 32)
 		if _, err := rand.Read(decoy); err != nil {
 			return nil, Wrong, err
@@ -136,7 +148,12 @@ func (c *Contour) Unlock(password []byte) (*Session, Outcome, error) {
 			buf.Destroy()
 			return nil, Wrong, err
 		}
-		return &Session{c: c, ks: newKs, dek: buf, vlt: vlt, cht: cht, duress: true}, Duress, nil
+		lnk, err := links.Create(c.linksPath(), buf.Bytes())
+		if err != nil {
+			buf.Destroy()
+			return nil, Wrong, err
+		}
+		return &Session{c: c, ks: newKs, dek: buf, vlt: vlt, cht: cht, lnk: lnk, duress: true}, Duress, nil
 
 	default:
 		return nil, Wrong, nil
@@ -148,6 +165,9 @@ func (s *Session) Vault() *vault.Vault { return s.vlt }
 
 // Chat возвращает открытое хранилище чата сессии.
 func (s *Session) Chat() *chat.Store { return s.cht }
+
+// Links возвращает открытое хранилище ссылок сессии.
+func (s *Session) Links() *links.Store { return s.lnk }
 
 // IsDuress сообщает, является ли сессия подменной (открыта duress-паролём).
 func (s *Session) IsDuress() bool { return s.duress }
@@ -173,4 +193,5 @@ func (s *Session) Close() {
 	}
 	s.vlt = nil
 	s.cht = nil
+	s.lnk = nil
 }

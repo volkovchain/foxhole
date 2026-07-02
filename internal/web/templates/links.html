@@ -1,0 +1,56 @@
+{{define "title"}}Ссылки{{end}}
+{{define "content"}}
+<h1>Ссылки</h1>
+
+{{if and (not .Links) (eq .Query "") (eq .Tag "")}}
+  <p class="muted">Пока нет ни одной ссылки. <a href="/links/new">Добавить первую →</a></p>
+{{else}}
+
+<form method="get" action="/links" class="search" role="search">
+  <input type="search" name="q" value="{{.Query}}" placeholder="Поиск: название, URL, тег, заметка…" autofocus>
+  {{if .Tag}}<input type="hidden" name="tag" value="{{.Tag}}">{{end}}
+  <button type="submit">Искать</button>
+  {{if or .Query .Tag}}<a class="btn ghost" href="/links">Сбросить</a>{{end}}
+</form>
+
+{{if .AllTags}}
+<p class="tagbar">
+  {{range .AllTags}}<a href="/links?tag={{.}}" class="tag{{if eq . $.Tag}} active{{end}}">{{.}}</a>{{end}}
+</p>
+{{end}}
+
+{{if or .Query .Tag}}
+<p class="muted small">Фильтр: {{if .Query}}«{{.Query}}»{{end}}{{if and .Query .Tag}} + {{end}}{{if .Tag}}тег «{{.Tag}}»{{end}} · <a href="/links">очистить</a></p>
+{{end}}
+
+{{if .Links}}
+<table class="list">
+  <thead><tr><th>Название</th><th>Адрес</th><th>Теги</th><th></th></tr></thead>
+  <tbody>
+  {{range .Links}}
+    <tr>
+      <td>{{.Title}}</td>
+      {{/* html/template в контексте href санитизирует опасные схемы до #ZgotmplZ; схема
+           дополнительно валидируется на вводе (links.ValidURL). rel — на случай clearnet-перехода. */}}
+      <td class="linkcell"><a href="{{.URL}}" target="_blank" rel="noreferrer noopener">{{.URL}}</a></td>
+      <td class="tags">{{range .Tags}}<a href="/links?tag={{.}}" class="tag">{{.}}</a> {{end}}</td>
+      <td class="rowactions">
+        <a class="btn ghost" href="/links/{{.ID}}/edit">Изменить</a>
+        <form method="post" action="/links/{{.ID}}/delete" class="inline">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button type="submit" class="linkbtn danger">Удалить</button>
+        </form>
+      </td>
+    </tr>
+    {{if .Notes}}<tr class="noterow"><td></td><td colspan="3" class="muted small">{{.Notes}}</td></tr>{{end}}
+  {{end}}
+  </tbody>
+</table>
+{{else}}
+  <p class="muted">Ничего не найдено. <a href="/links">Сбросить фильтр →</a></p>
+{{end}}
+
+<p class="actions"><a class="btn" href="/links/new">+ Добавить ссылку</a></p>
+
+{{end}}
+{{end}}

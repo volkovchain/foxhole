@@ -123,6 +123,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /vault/{id}/delete", s.requireAuth(s.handleDelete))
 	mux.HandleFunc("POST /vault/{id}/rotate", s.requireAuth(s.handleRotate))
 
+	mux.HandleFunc("GET /links", s.requireAuth(s.handleLinksList))
+	mux.HandleFunc("GET /links/new", s.requireAuth(s.handleLinksNewForm))
+	mux.HandleFunc("POST /links/new", s.requireAuth(s.handleLinksCreate))
+	mux.HandleFunc("GET /links/{id}/edit", s.requireAuth(s.handleLinksEditForm))
+	mux.HandleFunc("POST /links/{id}/edit", s.requireAuth(s.handleLinksUpdate))
+	mux.HandleFunc("POST /links/{id}/delete", s.requireAuth(s.handleLinksDelete))
+
 	mux.HandleFunc("GET /settings", s.requireAuth(s.handleSettings))
 	mux.HandleFunc("POST /settings/passwd", s.requireAuth(s.handlePasswd))
 	mux.HandleFunc("POST /settings/duress", s.requireAuth(s.handleSetDuress))
