@@ -21,7 +21,9 @@
 
 🛠 **M1 + M2 + M3 готовы; M4 — MUC готов, OMEMO отложен (обоснованно).** Криптоядро (keystore с двухпарольной схемой
 Argon2id + XChaCha20-Poly1305, crypto-erase с «реинкарнацией» пустого контура под
-duress-паролём), vault (CRUD / версионирование / ротация / поиск и фильтр по тегам), **CLI**, **web-UI-демон за Tor**
+duress-паролём), vault (CRUD / версионирование / ротация / поиск и фильтр по тегам), **ссылки**
+(приватные закладки: CRUD, теги, поиск, кликабельные и безопасные URL/.onion — отдельный файл
+`links.dat` под тем же DEK и под duress crypto-erase), **CLI**, **web-UI-демон за Tor**
 (сессии, idle-lock, backoff, строгий CSP без JS, CSRF, systemd-песочница) и **чат**
 (движок за абстракцией транспорта, история под DEK, web-UI без JS). Тесты зелёные, включая
 `-race`; web и чат проверены `httptest` и живым демоном.
@@ -125,7 +127,8 @@ export FOXHOLE_DIR=~/.local/share/foxhole      # по умолчанию и та
 
 Структура кода: `internal/crypto` (AEAD, файловые примитивы, keystore), `internal/contour`
 (жизненный цикл контура: init / разблокировка / duress — общий для CLI и демона),
-`internal/vault` (хранилище доступов), `internal/chat` (движок чата + хранилище + loopback),
+`internal/vault` (хранилище доступов), `internal/links` (приватные ссылки/закладки под DEK),
+`internal/chat` (движок чата + хранилище + loopback),
 `internal/chat/xmpp` (реальный XMPP-over-Tor, проверен против живого сервера; `muc.go` — MUC),
 `internal/chat/otr` (E2E OTRv3 как декоратор транспорта), `internal/web` (web-UI без JS),
 `cmd/foxhole` (CLI), `cmd/foxholed` (демон). Развёртывание за Tor: `deploy/`.

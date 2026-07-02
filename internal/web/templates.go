@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"foxhole/internal/chat"
+	"foxhole/internal/links"
 	"foxhole/internal/vault"
 )
 
@@ -53,7 +54,7 @@ type templateSet struct {
 
 func parseTemplates() *templateSet {
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"login", "setup", "list", "view", "form", "settings"} {
+	for _, name := range []string{"login", "setup", "list", "view", "form", "settings", "links", "links_form"} {
 		pages[name] = template.Must(template.New(name).Funcs(tplFuncs).ParseFS(tplFS,
 			"templates/layout.html", "templates/"+name+".html"))
 	}
@@ -92,10 +93,14 @@ type viewData struct {
 	Rec     *recordView
 	Form    *formData
 
-	// фильтр сейфа
+	// фильтр сейфа/ссылок (переиспользуется: списки сейфа и ссылок не рендерятся вместе)
 	Query   string   // свободный поисковый запрос
 	Tag     string   // активный фильтр по тегу
 	AllTags []string // все теги контура (для панели фильтра)
+
+	// раздел «Ссылки»
+	Links    []links.Link
+	LinkForm *linkFormData
 
 	// чат
 	Accounts      []chat.Account
@@ -138,6 +143,17 @@ type recordView struct {
 	vault.Record
 	Overdue bool
 	NextDue string
+}
+
+// linkFormData — данные формы создания/редактирования ссылки.
+type linkFormData struct {
+	Action      string
+	SubmitLabel string
+	ID          string
+	Title       string
+	URL         string
+	Tags        string
+	Notes       string
 }
 
 // formData — данные формы создания/редактирования.
