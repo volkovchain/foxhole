@@ -936,9 +936,11 @@ func TestLivePollDoesNotExtendSession(t *testing.T) {
 	}
 }
 
-// TestCSPRelaxedOnlyOnChat: JS-релакс CSP (script-src/connect-src) есть ТОЛЬКО на /chat*,
-// а критичные пути (/, /vault) остаются со строгим default-src 'none' без скриптов.
-func TestCSPRelaxedOnlyOnChat(t *testing.T) {
+// TestCSPRelaxedInsideContour: JS-релакс CSP (script-src/connect-src 'self') действует внутри
+// контура (сейф, ссылки, чат — генерация пароля / копирование / live-обновления), а критичный
+// путь входа (/, /login, /setup — ввод паролей до открытия контура) остаётся со строгим
+// default-src 'none' без скриптов как defense-in-depth.
+func TestCSPRelaxedInsideContour(t *testing.T) {
 	s, _, c := newTestServer(t)
 	if err := c.Init([]byte("login"), []byte("duress")); err != nil {
 		t.Fatal(err)
@@ -948,11 +950,15 @@ func TestCSPRelaxedOnlyOnChat(t *testing.T) {
 	cl := newClient(t)
 	doLogin(t, cl, ts.URL, "login").Body.Close()
 
-	chatCSP := mustGet(t, cl, ts.URL+"/chat").Header.Get("Content-Security-Policy")
-	if !strings.Contains(chatCSP, "script-src 'self'") || !strings.Contains(chatCSP, "connect-src 'self'") {
-		t.Fatalf("/chat CSP без релакса для JS: %q", chatCSP)
+	for _, path := range []string{"/chat", "/vault", "/links"} {
+		csp := mustGet(t, cl, ts.URL+path).Header.Get("Content-Security-Policy")
+		if !strings.Contains(csp, "script-src 'self'") || !strings.Contains(csp, "connect-src 'self'") {
+			t.Fatalf("%s CSP без релакса для JS: %q", path, csp)
+		}
 	}
-	for _, path := range []string{"/", "/vault"} {
+	// Путь входа остаётся строгим и без скриптов (даже /login/, /setup — POST-хендлеры, но
+	// GET на них тоже проходит через middleware).
+	for _, path := range []string{"/", "/login", "/setup"} {
 		csp := mustGet(t, cl, ts.URL+path).Header.Get("Content-Security-Policy")
 		if strings.Contains(csp, "script-src") {
 			t.Fatalf("%s CSP допускает скрипты: %q", path, csp)

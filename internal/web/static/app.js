@@ -1,13 +1,132 @@
 "use strict";
-// Live-обновления чата Foxhole — крошечный self-hosted vanilla-JS, встроен через go:embed,
-// отдаётся с /app.js. Прогрессивное улучшение: без JS чат работает на meta-refresh + POST-формах
-// (см. <noscript> в шаблонах); этот скрипт лишь убирает перезагрузки.
+// Клиентский self-hosted vanilla-JS Foxhole — встроен через go:embed, отдаётся с /app.js,
+// подключается на всех авторизованных страницах (см. layout.html). Прогрессивное улучшение:
+// без JS всё работает по-прежнему (meta-refresh + POST-формы у чата, ручной ввод/выделение
+// в сейфе); этот скрипт лишь добавляет удобства.
 //
 // Инварианты безопасности:
 //  - Запросы идут только на свой origin (CSP connect-src 'self'); внешних обращений нет.
 //  - Поллинг /chat/events пассивен: сервер НЕ продлевает по нему idle-lock. Когда сессия
 //    заблокируется по простою, ответ 401 уводит на страницу входа (даже при открытой вкладке).
 //  - Тела сообщений экранирует сервер (html/template); клиент лишь вставляет готовые фрагменты.
+//  - Генерация пароля использует crypto.getRandomValues (браузерный CSPRNG); секрет остаётся
+//    в поле формы и не покидает клиент до явного сохранения владельцем.
+//  - Копирование секрета кладёт его в системный буфер обмена клиента (осознанное послабление
+//    свойства «ничего не оставлять на устройстве»); буфер автоочищается через CLIP_CLEAR_MS.
+
+// --- Генерация пароля (crypto.getRandomValues, без обращения к серверу) ---
+// Кнопка [data-genpw] генерирует пароль в поле, id которого указан в data-genpw.
+(function () {
+  var GEN_LEN = 20;
+  // Печатаемый набор без пробела и без легко путаемых кавычек-бэкслеша — удобно вставлять.
+  var CHARS =
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&()*+,-./:;<=>?@[]^_{|}~";
+
+  function generate(len) {
+    if (!window.crypto || !window.crypto.getRandomValues) return "";
+    var out = "";
+    var n = CHARS.length;
+    // Порог для rejection sampling: отбрасываем байты из «хвоста», кратность которого 256%n
+    // сместила бы распределение (без modulo-bias).
+    var limit = 256 - (256 % n);
+    var buf = new Uint8Array(len * 2);
+    while (out.length < len) {
+      window.crypto.getRandomValues(buf);
+      for (var i = 0; i < buf.length && out.length < len; i++) {
+        if (buf[i] < limit) out += CHARS.charAt(buf[i] % n);
+      }
+    }
+    return out;
+  }
+
+  var buttons = document.querySelectorAll("[data-genpw]");
+  for (var b = 0; b < buttons.length; b++) {
+    (function (btn) {
+      btn.addEventListener("click", function () {
+        var target = document.getElementById(btn.getAttribute("data-genpw"));
+        if (!target) return;
+        var pw = generate(GEN_LEN);
+        if (!pw) return;
+        target.value = pw;
+        // Показать сгенерированное (поле может быть type=password): переключаем на text.
+        if (target.type === "password") target.type = "text";
+        target.focus();
+      });
+    })(buttons[b]);
+  }
+})();
+
+// --- Копирование в буфер обмена с автоочисткой ---
+// Кнопка [data-copy] копирует значение поля (id в data-copy) либо текст из data-copy-text.
+(function () {
+  var CLIP_CLEAR_MS = 25000; // через сколько затирать буфер (анти-форензик)
+  var clearTimer = null;
+
+  function scheduleClear(secret) {
+    if (clearTimer) clearTimeout(clearTimer);
+    if (!navigator.clipboard || !navigator.clipboard.writeText) return;
+    clearTimer = setTimeout(function () {
+      // Затираем безусловно (чтение буфера требует отдельного разрешения и может спросить
+      // пользователя). Если владелец скопировал что-то другое за это время — оно тоже сотрётся;
+      // это осознанный компромисс в пользу неоставления секрета в буфере.
+      navigator.clipboard.writeText("").catch(function () {});
+      clearTimer = null;
+    }, CLIP_CLEAR_MS);
+  }
+
+  function flash(btn, text) {
+    var prev = btn.getAttribute("data-label") || btn.textContent;
+    if (!btn.getAttribute("data-label")) btn.setAttribute("data-label", prev);
+    btn.textContent = text;
+    setTimeout(function () {
+      btn.textContent = btn.getAttribute("data-label");
+    }, 1500);
+  }
+
+  function fallbackCopy(text) {
+    // execCommand — на случай, если clipboard API недоступен (не secure context и т.п.).
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = false;
+    try {
+      ok = document.execCommand("copy");
+    } catch (e) {
+      ok = false;
+    }
+    document.body.removeChild(ta);
+    return ok;
+  }
+
+  var buttons = document.querySelectorAll("[data-copy], [data-copy-text]");
+  for (var b = 0; b < buttons.length; b++) {
+    (function (btn) {
+      btn.addEventListener("click", function () {
+        var text = btn.hasAttribute("data-copy-text")
+          ? btn.getAttribute("data-copy-text")
+          : (document.getElementById(btn.getAttribute("data-copy")) || {}).value;
+        if (text == null || text === "") return;
+        var done = function () {
+          flash(btn, "скопировано ✓");
+          scheduleClear(text);
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(done, function () {
+            if (fallbackCopy(text)) flash(btn, "скопировано ✓");
+          });
+        } else if (fallbackCopy(text)) {
+          flash(btn, "скопировано ✓");
+        }
+      });
+    })(buttons[b]);
+  }
+})();
+
+// --- Live-обновления чата ---
 (function () {
   var chat = document.querySelector(".chat");
   if (!chat) return;

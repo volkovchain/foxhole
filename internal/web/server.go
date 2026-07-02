@@ -9,7 +9,6 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -240,13 +239,16 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		// default-src 'none' запрещает в т.ч. любой JavaScript; стили — только свои.
-		// Экран чата (/chat*) — единственное место с JS (live-обновления треда): узкий релакс
-		// CSP — script-src/connect-src только 'self' (свой /app.js + fetch на свой origin),
-		// никакого inline и никаких внешних origin. Критичные пути (вход, /vault, /setup)
-		// остаются со строгим default-src 'none' и без скриптов.
-		csp := "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
-		if strings.HasPrefix(r.URL.Path, "/chat") {
-			csp = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+		// Внутри контура (сейф, ссылки, чат) CSP ослаблена до script-src/connect-src 'self'
+		// (свой self-hosted /app.js + fetch на свой origin): live-обновления чата, генерация
+		// пароля и копирование в буфер. Никакого inline и никаких внешних origin — всё
+		// self-contained (go:embed). Критичный путь входа (страница `/`, POST /login, /setup:
+		// ввод паролей до открытия контура) остаётся со строгим default-src 'none' без скриптов
+		// как defense-in-depth. Явное решение владельца ослабить JS-политику (см. docs).
+		csp := "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+		switch r.URL.Path {
+		case "/", "/login", "/setup":
+			csp = "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 		}
 		h.Set("Content-Security-Policy", csp)
 		h.Set("X-Content-Type-Options", "nosniff")

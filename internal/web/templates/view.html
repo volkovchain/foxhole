@@ -15,7 +15,11 @@
 
 <details class="secret-box">
   <summary>Показать секрет</summary>
-  <input class="secret" type="text" readonly value="{{.Rec.Secret}}">
+  <span class="field-with-btn">
+    <input id="secret" class="secret" type="text" readonly value="{{.Rec.Secret}}">
+    {{/* Без JS кнопка бездействует — секрет выделяется/копируется из readonly-поля вручную. */}}
+    <button type="button" class="btn ghost" data-copy="secret">Копировать</button>
+  </span>
 </details>
 
 {{if .Rec.History}}
@@ -32,7 +36,8 @@
 
   <form method="post" action="/vault/{{.Rec.ID}}/rotate" class="inline rotate" autocomplete="off">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <input type="text" name="secret" placeholder="новый секрет" required autocomplete="off">
+    <input id="rotate-secret" type="text" name="secret" placeholder="новый секрет" required autocomplete="off">
+    <button type="button" class="btn ghost" data-genpw="rotate-secret">Сгенерировать</button>
     <button type="submit">Ротировать</button>
   </form>
 
