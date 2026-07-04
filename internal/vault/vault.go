@@ -33,6 +33,7 @@ const (
 	TypeSSHKey   RecordType = "ssh-key"
 	TypeAPIToken RecordType = "api-token"
 	TypeNote     RecordType = "note"
+	TypeTOTP     RecordType = "totp"
 )
 
 // SecretVersion — архивная версия секрета (при ротации/изменении).
@@ -56,6 +57,13 @@ type Record struct {
 	RotationPeriodDays int             `json:"rotation_period_days,omitempty"`
 	LastRotatedAt      time.Time       `json:"last_rotated_at,omitempty"`
 	History            []SecretVersion `json:"history,omitempty"`
+
+	// Параметры TOTP (тип TypeTOTP): не-секретные, нормализуются при вводе из otpauth://-URI
+	// или дефолтятся SHA1/6/30. Сам сид 2FA лежит в Secret (шифруется под DEK и исключён из
+	// поиска — как остальные секреты). В Filter эти поля намеренно не участвуют.
+	TOTPAlgo   string `json:"totp_algo,omitempty"`
+	TOTPDigits int    `json:"totp_digits,omitempty"`
+	TOTPPeriod int    `json:"totp_period,omitempty"`
 }
 
 // NextRotationDue возвращает дату следующей ротации (база + период) и ok=false, если

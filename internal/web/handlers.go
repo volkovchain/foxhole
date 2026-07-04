@@ -12,6 +12,7 @@ import (
 	"foxhole/internal/chat"
 	"foxhole/internal/contour"
 	"foxhole/internal/crypto"
+	"foxhole/internal/otp"
 	"foxhole/internal/vault"
 )
 
@@ -149,6 +150,11 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 				Error: "название и секрет обязательны", Form: formFromRequest(r, "/vault/new", "Добавить")})
 			return
 		}
+		if msg := normalizeTOTP(&rec); msg != "" {
+			s.html(w, "form", viewData{Authed: true, CSRF: csrf,
+				Error: msg, Form: formFromRequest(r, "/vault/new", "Добавить")})
+			return
+		}
 		if rec.RotationPeriodDays > 0 {
 			rec.LastRotatedAt = s.now().UTC()
 		}
@@ -169,11 +175,20 @@ func (s *Server) handleEditForm(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
+		secret := rec.Secret
+		// Для TOTP показываем сохранённый сид как otpauth://-URI: повторное сохранение через
+		// Parse восстановит все параметры (иначе голый base32 сбросил бы algo/digits/period к
+		// дефолтам SHA1/6/30).
+		if rec.Type == vault.TypeTOTP {
+			if k, err := otp.NewKey(rec.Secret, rec.TOTPAlgo, rec.TOTPDigits, rec.TOTPPeriod); err == nil {
+				secret = k.URI(rec.Title)
+			}
+		}
 		s.html(w, "form", viewData{Authed: true, CSRF: csrf, Form: &formData{
 			Action: "/vault/" + rec.ID + "/edit", SubmitLabel: "Сохранить", Types: recordTypes,
 			ID: rec.ID, Title: rec.Title, Type: string(rec.Type), Username: rec.Username,
 			Host: rec.Host, Tags: strings.Join(rec.Tags, ", "), Notes: rec.Notes,
-			RotationDays: strconv.Itoa(rec.RotationPeriodDays), Secret: rec.Secret,
+			RotationDays: strconv.Itoa(rec.RotationPeriodDays), Secret: secret,
 		}})
 	})
 }
@@ -194,6 +209,12 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 			fd := formFromRequest(r, "/vault/"+rec.ID+"/edit", "Сохранить")
 			fd.ID = rec.ID
 			s.html(w, "form", viewData{Authed: true, CSRF: csrf, Error: "название и секрет обязательны", Form: fd})
+			return
+		}
+		if msg := normalizeTOTP(&upd); msg != "" {
+			fd := formFromRequest(r, "/vault/"+rec.ID+"/edit", "Сохранить")
+			fd.ID = rec.ID
+			s.html(w, "form", viewData{Authed: true, CSRF: csrf, Error: msg, Form: fd})
 			return
 		}
 		if err := sess.Vault().Update(upd); err != nil {
@@ -325,7 +346,53 @@ func (s *Server) recordView(rec vault.Record) *recordView {
 		rv.NextDue = due.Format("2006-01-02")
 		rv.Overdue = s.now().After(due)
 	}
+	if rec.Type == vault.TypeTOTP {
+		s.fillTOTP(rv, rec)
+	}
 	return rv
+}
+
+// fillTOTP считает текущий/следующий TOTP-код и остаток времени на момент рендера (UTC).
+// Битый сид не роняет карточку — показываем TOTPError вместо кода.
+func (s *Server) fillTOTP(rv *recordView, rec vault.Record) {
+	rv.IsTOTP = true
+	k, err := otp.NewKey(rec.Secret, rec.TOTPAlgo, rec.TOTPDigits, rec.TOTPPeriod)
+	if err != nil {
+		rv.TOTPError = "не удалось прочитать TOTP-сид записи"
+		return
+	}
+	now := s.now().UTC()
+	until := k.ValidUntil(now)
+	rv.TOTPCode = k.Code(now)
+	rv.TOTPNext = k.Code(until)
+	if rem := int(k.Remaining(now).Seconds()); rem > 0 {
+		rv.TOTPRemaining = rem
+	} else {
+		rv.TOTPRemaining = 1
+	}
+	rv.TOTPValidUntil = until.Local().Format("15:04:05")
+}
+
+// normalizeTOTP валидирует и нормализует TOTP-запись на вводе: сид принимается как otpauth://-URI
+// или голый base32, приводится к каноническому base32 (в Secret), параметры раскладываются по
+// полям записи. Логин предзаполняется из otpauth-account, если пуст. Для не-TOTP — no-op.
+// Возвращает текст ошибки для показа в форме (пустая строка — успех); 500 не провоцирует.
+func normalizeTOTP(rec *vault.Record) string {
+	if rec.Type != vault.TypeTOTP {
+		return ""
+	}
+	k, err := otp.Parse(rec.Secret)
+	if err != nil {
+		return "неверный TOTP-сид: " + strings.TrimPrefix(err.Error(), "otp: ")
+	}
+	rec.Secret = otp.EncodeSecret(k.Secret)
+	rec.TOTPAlgo = k.Algo.String()
+	rec.TOTPDigits = k.Digits
+	rec.TOTPPeriod = k.Period
+	if rec.Username == "" && k.Account != "" {
+		rec.Username = k.Account
+	}
+	return ""
 }
 
 func recordFromForm(r *http.Request) vault.Record {
