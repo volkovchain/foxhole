@@ -13,6 +13,26 @@
       {{if .Rec.Overdue}}<span class="warn">⚠ просрочена</span>{{end}}</dd>{{end}}
 </dl>
 
+{{if .Rec.IsTOTP}}
+<details class="secret-box">
+  <summary>Показать код 2FA</summary>
+  {{if .Rec.TOTPError}}
+    <p class="warn">⚠ {{.Rec.TOTPError}}</p>
+  {{else}}
+    <p class="totp-code">
+      <code id="totp-code">{{.Rec.TOTPCode}}</code>
+      {{/* Без JS кнопка бездействует — код выделяется/копируется вручную. */}}
+      <button type="button" class="btn ghost" data-copy-text="{{.Rec.TOTPCode}}">Копировать</button>
+    </p>
+    <p class="muted small">
+      действует ещё {{.Rec.TOTPRemaining}} c (до {{.Rec.TOTPValidUntil}}) ·
+      следующий <code class="muted">{{.Rec.TOTPNext}}</code>
+    </p>
+    <p class="muted small">Код считается на сервере на момент открытия — обновите страницу для нового.</p>
+  {{end}}
+</details>
+{{end}}
+
 <details class="secret-box">
   <summary>Показать секрет</summary>
   <span class="field-with-btn">

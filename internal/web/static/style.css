@@ -108,6 +108,10 @@ dl.fields dd { margin: 0; }
 summary { cursor: pointer; color: var(--accent); }
 input.secret { font-size: 1rem; margin-top: .5rem; }
 
+/* TOTP-код: крупно и с разрядкой для удобного чтения/ввода */
+.totp-code { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; margin: .5rem 0 .3rem; }
+.totp-code #totp-code { font-size: 1.8rem; letter-spacing: .18em; }
+
 /* поле + кнопка (генерация/копирование) в одну строку; на узком окне кнопка переносится */
 .field-with-btn { display: flex; gap: .5rem; align-items: stretch; margin-top: .3rem; flex-wrap: wrap; }
 .field-with-btn input { flex: 1; min-width: 12rem; margin: 0; }

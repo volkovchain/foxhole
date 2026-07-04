@@ -22,6 +22,7 @@
       <button type="button" class="btn ghost" data-genpw="secret">Сгенерировать</button>
     </span>
   </label>
+  <p class="muted small">Для типа «totp»: вставьте <code>otpauth://…</code>-ссылку или голый base32-сид 2FA.</p>
   <button type="submit">{{.Form.SubmitLabel}}</button>
 </form>
 {{end}}

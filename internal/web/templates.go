@@ -46,6 +46,7 @@ var recordTypes = []string{
 	string(vault.TypeSSHKey),
 	string(vault.TypeAPIToken),
 	string(vault.TypeNote),
+	string(vault.TypeTOTP),
 }
 
 type templateSet struct {
@@ -143,6 +144,14 @@ type recordView struct {
 	vault.Record
 	Overdue bool
 	NextDue string
+
+	// TOTP (заполняется только для TypeTOTP; код считается на сервере на момент рендера).
+	IsTOTP         bool
+	TOTPCode       string // текущий одноразовый код
+	TOTPNext       string // код на следующем шаге (покрывает переход через границу периода)
+	TOTPRemaining  int    // секунд до смены кода
+	TOTPValidUntil string // локальное время смены, "15:04:05"
+	TOTPError      string // если сид/параметры испорчены — показать вместо кода
 }
 
 // linkFormData — данные формы создания/редактирования ссылки.

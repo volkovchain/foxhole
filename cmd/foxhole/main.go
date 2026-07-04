@@ -22,6 +22,7 @@ import (
 
 	"foxhole/internal/contour"
 	"foxhole/internal/crypto"
+	"foxhole/internal/otp"
 	"foxhole/internal/vault"
 )
 
@@ -50,6 +51,8 @@ func main() {
 		err = cmdDelete(os.Args[2:])
 	case "rotate":
 		err = cmdRotate(os.Args[2:])
+	case "totp":
+		err = cmdTOTP(os.Args[2:])
 	case "due":
 		err = cmdDue()
 	case "passwd":
@@ -80,6 +83,7 @@ func usage() {
   foxhole get <id|title>     показать доступ (с секретом)
   foxhole rm  <id|title>     удалить доступ
   foxhole rotate <id|title>  заменить секрет (старый уходит в историю)
+  foxhole totp <id|title>    показать текущий код TOTP (2FA)
   foxhole due                доступы с просроченной ротацией
   foxhole passwd             сменить пароль входа
   foxhole set-duress         сменить duress-пароль
@@ -138,7 +142,7 @@ func cmdAdd() error {
 
 	var r vault.Record
 	r.Title = mustLine("Название: ")
-	r.Type = vault.RecordType(orDefault(mustLine("Тип [password/ssh-key/api-token/note] (password): "), "password"))
+	r.Type = vault.RecordType(orDefault(mustLine("Тип [password/ssh-key/api-token/note/totp] (password): "), "password"))
 	r.Username = mustLine("Логин (опц.): ")
 	r.Host = mustLine("Хост/URL (опц.): ")
 	if tags := mustLine("Теги через запятую (опц.): "); tags != "" {
@@ -160,6 +164,11 @@ func cmdAdd() error {
 	}
 	r.Secret = string(sec)
 	crypto.Zero(sec)
+	if r.Type == vault.TypeTOTP {
+		if err := normalizeTOTP(&r); err != nil {
+			return err
+		}
+	}
 	if r.RotationPeriodDays > 0 {
 		r.LastRotatedAt = time.Now().UTC()
 	}
@@ -274,6 +283,50 @@ func cmdRotate(args []string) error {
 		return err
 	}
 	fmt.Println("Секрет заменён, прежний сохранён в истории.")
+	return nil
+}
+
+func cmdTOTP(args []string) error {
+	if len(args) < 1 {
+		return errors.New("укажите id или название")
+	}
+	sess, err := openSession()
+	if err != nil {
+		return err
+	}
+	defer sess.Close()
+
+	rec, _, ok := sess.Vault().Find(args[0])
+	if !ok {
+		return vault.ErrNotFound
+	}
+	if rec.Type != vault.TypeTOTP {
+		return fmt.Errorf("запись %q не типа totp (тип %s)", rec.Title, rec.Type)
+	}
+	k, err := otp.NewKey(rec.Secret, rec.TOTPAlgo, rec.TOTPDigits, rec.TOTPPeriod)
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	fmt.Printf("%s  (действует ещё %d c)\n", k.Code(now), int(k.Remaining(now).Seconds()))
+	return nil
+}
+
+// normalizeTOTP валидирует и нормализует TOTP-сид записи (otpauth://-URI или голый base32) в
+// каноническое хранимое представление: base32-сид в Secret, параметры — по полям. Логин
+// предзаполняется из otpauth-account, если пуст. Мусор → внятная ошибка (не паника).
+func normalizeTOTP(r *vault.Record) error {
+	k, err := otp.Parse(r.Secret)
+	if err != nil {
+		return fmt.Errorf("неверный TOTP-сид: %w", err)
+	}
+	r.Secret = otp.EncodeSecret(k.Secret)
+	r.TOTPAlgo = k.Algo.String()
+	r.TOTPDigits = k.Digits
+	r.TOTPPeriod = k.Period
+	if r.Username == "" && k.Account != "" {
+		r.Username = k.Account
+	}
 	return nil
 }
 

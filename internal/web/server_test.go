@@ -13,6 +13,7 @@ import (
 
 	"foxhole/internal/contour"
 	"foxhole/internal/crypto"
+	"foxhole/internal/otp"
 )
 
 var testKDF = crypto.KDFParams{Time: 1, Memory: 8 * 1024, Threads: 1, KeyLen: 32}
@@ -203,6 +204,93 @@ func TestVaultSearchAndTagFilter(t *testing.T) {
 		t.Fatalf("ожидалось «Ничего не найдено»: %s", none)
 	}
 	// (исключение секрета из поиска decisively проверено в vault.TestFilter)
+}
+
+func TestTOTPCreateAndView(t *testing.T) {
+	s, clk, _ := newTestServer(t)
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+	cl := newClient(t)
+	doSetup(t, cl, ts.URL, "login", "duress")
+	doLogin(t, cl, ts.URL, "login").Body.Close()
+	csrf := grabCSRF(t, cl, ts.URL)
+
+	const seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ" // "12345678901234567890" в base32
+
+	create := func(title, secret string) string {
+		t.Helper()
+		resp, err := cl.PostForm(ts.URL+"/vault/new", url.Values{
+			"csrf": {csrf}, "title": {title}, "type": {"totp"},
+			"secret": {secret}, "rotation_days": {"0"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != http.StatusSeeOther {
+			t.Fatalf("create %s: status %d body %s", title, resp.StatusCode, body(t, resp))
+		}
+		resp.Body.Close()
+		// Найти ID только что созданной записи в списке.
+		list := body(t, mustGet(t, cl, ts.URL+"/vault"))
+		row := regexp.MustCompile(`/vault/([0-9a-f]{8,})">` + regexp.QuoteMeta(title)).FindStringSubmatch(list)
+		if row == nil {
+			t.Fatalf("id записи %s не найден в списке: %s", title, list)
+		}
+		return row[1]
+	}
+
+	// Запись из голого base32-сида (дефолты SHA1/6/30).
+	rawID := create("RawTOTP", seed)
+	wantRaw := mustKey(t, seed).Code(clk.t)
+	rawView := body(t, mustGet(t, cl, ts.URL+"/vault/"+rawID))
+	if !strings.Contains(rawView, wantRaw) {
+		t.Fatalf("карточка raw-TOTP без кода %s: %s", wantRaw, rawView)
+	}
+	if !strings.Contains(rawView, "действует ещё") {
+		t.Fatalf("карточка TOTP без остатка времени: %s", rawView)
+	}
+
+	// Запись из otpauth://-URI с не-дефолтными параметрами (SHA256/8/30).
+	uri := "otpauth://totp/Acme:alice@x?secret=" + seed + "&algorithm=SHA256&digits=8&period=30"
+	uriID := create("UriTOTP", uri)
+	wantURI := mustKey(t, uri).Code(clk.t)
+	if len(wantURI) != 8 {
+		t.Fatalf("ожидался 8-значный код, получен %q", wantURI)
+	}
+	uriView := body(t, mustGet(t, cl, ts.URL+"/vault/"+uriID))
+	if !strings.Contains(uriView, wantURI) {
+		t.Fatalf("карточка uri-TOTP без кода %s: %s", wantURI, uriView)
+	}
+
+	// Инвариант: сид не попадает в поиск (Filter исключает Secret).
+	found := body(t, mustGet(t, cl, ts.URL+"/vault?q=GEZDGNBV"))
+	if !strings.Contains(found, "Ничего не найдено") {
+		t.Fatalf("поиск по сиду не должен ничего находить: %s", found)
+	}
+
+	// Невалидный сид → форма с ошибкой, не 500 и не редирект.
+	resp, err := cl.PostForm(ts.URL+"/vault/new", url.Values{
+		"csrf": {csrf}, "title": {"Bad"}, "type": {"totp"},
+		"secret": {"это-не-base32-!!!"}, "rotation_days": {"0"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("битый сид: ожидался 200 с формой, получен %d", resp.StatusCode)
+	}
+	if b := body(t, resp); !strings.Contains(b, "неверный TOTP-сид") {
+		t.Fatalf("нет сообщения об ошибке сида: %s", b)
+	}
+}
+
+func mustKey(t *testing.T, input string) otp.Key {
+	t.Helper()
+	k, err := otp.Parse(input)
+	if err != nil {
+		t.Fatalf("otp.Parse(%q): %v", input, err)
+	}
+	return k
 }
 
 func TestAuthGate(t *testing.T) {
