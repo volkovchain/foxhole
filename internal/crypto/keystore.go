@@ -95,24 +95,39 @@ func deriveKEK(password, salt []byte, p KDFParams) []byte {
 	return argon2.IDKey(password, salt, p.Time, p.Memory, p.Threads, p.KeyLen)
 }
 
-// Create создаёт новый keystore по пути path с паролем входа и duress-паролем.
-// Возвращает keystore и DEK (32 байта) — вызывающий обязан поместить DEK в защищённую
-// память и затереть исходный срез после использования.
+// Create создаёт новый keystore по пути path со СЛУЧАЙНЫМ DEK, обёрнутым паролем входа и
+// duress-паролем. Возвращает keystore и DEK (32 байта) — вызывающий обязан поместить DEK в
+// защищённую память и затереть исходный срез после использования.
 func Create(path string, loginPw, duressPw []byte, p KDFParams) (*Keystore, []byte, error) {
+	dek := make([]byte, dekLen)
+	if _, err := rand.Read(dek); err != nil {
+		return nil, nil, err
+	}
+	ks, err := CreateWithDEK(path, loginPw, duressPw, dek, p)
+	if err != nil {
+		Zero(dek)
+		return nil, nil, err
+	}
+	return ks, dek, nil
+}
+
+// CreateWithDEK создаёт keystore, оборачивающий УЖЕ ИЗВЕСТНЫЙ dek (например, восстановленный
+// из бэкапа) паролем входа и duress-паролем. dek принадлежит вызывающему и НЕ затирается
+// здесь. Инварианты те же, что у Create: пароли должны различаться, KeyLen и len(dek) == 32.
+func CreateWithDEK(path string, loginPw, duressPw, dek []byte, p KDFParams) (*Keystore, error) {
 	if subtle.ConstantTimeCompare(loginPw, duressPw) == 1 {
-		return nil, nil, ErrSamePassword
+		return nil, ErrSamePassword
 	}
 	if p.KeyLen != dekLen {
-		return nil, nil, errors.New("keystore: KeyLen must be 32")
+		return nil, errors.New("keystore: KeyLen must be 32")
+	}
+	if len(dek) != dekLen {
+		return nil, errors.New("keystore: invalid DEK length")
 	}
 
 	salt := make([]byte, saltLen)
 	if _, err := rand.Read(salt); err != nil {
-		return nil, nil, err
-	}
-	dek := make([]byte, dekLen)
-	if _, err := rand.Read(dek); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	kekLogin := deriveKEK(loginPw, salt, p)
@@ -122,21 +137,18 @@ func Create(path string, loginPw, duressPw []byte, p KDFParams) (*Keystore, []by
 
 	slotA, err := Encrypt(kekLogin, dek)
 	if err != nil {
-		Zero(dek)
-		return nil, nil, err
+		return nil, err
 	}
 	slotB, err := Encrypt(kekDuress, duressMarker)
 	if err != nil {
-		Zero(dek)
-		return nil, nil, err
+		return nil, err
 	}
 
 	ks := &Keystore{path: path, params: p, salt: salt, slotA: slotA, slotB: slotB}
 	if err := ks.write(); err != nil {
-		Zero(dek)
-		return nil, nil, err
+		return nil, err
 	}
-	return ks, dek, nil
+	return ks, nil
 }
 
 // Load читает keystore с диска (без разблокировки).

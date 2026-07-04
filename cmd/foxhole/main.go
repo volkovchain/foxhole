@@ -67,6 +67,8 @@ func main() {
 		err = cmdPasswd()
 	case "set-duress":
 		err = cmdSetDuress()
+	case "backup":
+		err = cmdBackup(os.Args[2:])
 	case "help", "-h", "--help":
 		usage()
 	default:
@@ -97,8 +99,13 @@ func usage() {
   foxhole due                доступы с просроченной ротацией
   foxhole passwd             сменить пароль входа
   foxhole set-duress         сменить duress-пароль
+  foxhole backup export <файл>   зашифрованный бэкап контура (.foxbak, отдельный пароль)
+  foxhole backup restore <файл>  восстановить контур из бэкапа в пустой каталог
 
 Каталог данных: $FOXHOLE_DIR или ~/.local/share/foxhole
+
+ВНИМАНИЕ: бэкап + его пароль обходят duress (crypto-erase не достаёт офлайн-копию).
+Храни файл офлайн. Onion-ключи в бэкап не входят.
 `)
 }
 
@@ -506,6 +513,92 @@ func cmdSetDuress() error {
 		return err
 	}
 	fmt.Println("Duress-пароль изменён.")
+	return nil
+}
+
+// --- бэкап/восстановление ---
+
+// cmdBackup диспетчеризует подкоманды бэкапа: export <файл> / restore <файл>. Формат — один
+// зашифрованный файл .foxbak под ОТДЕЛЬНЫМ backup-паролём (независим от входа/duress).
+func cmdBackup(args []string) error {
+	if len(args) < 2 {
+		return errors.New("использование: foxhole backup <export|restore> <файл>")
+	}
+	sub, file := args[0], args[1]
+	switch sub {
+	case "export":
+		return cmdBackupExport(file)
+	case "restore":
+		return cmdBackupRestore(file)
+	default:
+		return fmt.Errorf("неизвестная подкоманда backup: %s (ожидалось export|restore)", sub)
+	}
+}
+
+// cmdBackupExport пишет зашифрованный бэкап активного контура. Осознанный opt-in: крупное
+// предупреждение + типизированное подтверждение + отдельный backup-пароль.
+func cmdBackupExport(file string) error {
+	fmt.Fprintln(os.Stderr, strings.TrimSpace(`
+⚠  ВНИМАНИЕ: бэкап ОБХОДИТ защиту от принуждения.
+   Этот файл вместе с backup-паролём восстанавливает контур даже ПОСЛЕ duress-стирания —
+   crypto-erase не достаёт офлайн-копию. Храни файл офлайн и защищай отдельным стойким паролём.
+   Onion-ключи в бэкап НЕ входят (их разворачивает деплой отдельно).`))
+	if mustLine("Продолжить? Напечатайте СОГЛАСЕН: ") != "СОГЛАСЕН" {
+		return errors.New("экспорт отменён")
+	}
+
+	sess, err := openSession()
+	if err != nil {
+		return err
+	}
+	defer sess.Close()
+
+	backupPw, err := readNewSecret("Backup-пароль (независим от входа и duress)")
+	if err != nil {
+		return err
+	}
+	defer crypto.Zero(backupPw)
+
+	if err := sess.ExportBackup(file, backupPw); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "Бэкап записан: %s\n", file)
+	fmt.Fprintln(os.Stderr, "Храни офлайн. Потеря backup-пароля = потеря бэкапа (восстановление невозможно).")
+	return nil
+}
+
+// cmdBackupRestore восстанавливает контур из бэкапа в ПУСТОЙ каталог данных. Запрашивает
+// backup-пароль и НОВЫЕ пароли входа/duress (пароли в бэкап не входят — задаются заново).
+func cmdBackupRestore(file string) error {
+	c := contour.New(dataDir())
+	if c.Exists() {
+		return fmt.Errorf("контур уже инициализирован в %s — restore только в пустой FOXHOLE_DIR", dataDir())
+	}
+	fmt.Fprintf(os.Stderr, "Восстановление из %s в %s\n", file, dataDir())
+
+	backupPw, err := readSecret("Backup-пароль: ")
+	if err != nil {
+		return err
+	}
+	defer crypto.Zero(backupPw)
+
+	fmt.Fprintln(os.Stderr, "Задайте НОВЫЕ пароли для восстановленного контура (в бэкап они не входят).")
+	newLogin, err := readNewSecret("Новый пароль входа")
+	if err != nil {
+		return err
+	}
+	defer crypto.Zero(newLogin)
+	newDuress, err := readNewSecret("Новый duress-пароль")
+	if err != nil {
+		return err
+	}
+	defer crypto.Zero(newDuress)
+
+	if err := c.Restore(file, backupPw, newLogin, newDuress); err != nil {
+		return err
+	}
+	fmt.Fprintln(os.Stderr, "Готово. Контур восстановлен и открывается новым паролём входа.")
+	fmt.Fprintln(os.Stderr, "Onion-ключи в бэкап не входят — сетевую часть (hidden service) разверни отдельно (см. deploy/).")
 	return nil
 }
 
