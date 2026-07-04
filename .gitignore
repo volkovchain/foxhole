@@ -16,6 +16,9 @@ chat.dat
 *.out
 coverage.*
 
+# Локальные рабочие промты для планирования — не под git
+/prompts/
+
 # Редакторы / ОС
 .idea/
 .vscode/

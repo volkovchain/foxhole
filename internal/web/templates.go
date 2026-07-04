@@ -179,4 +179,5 @@ type formData struct {
 	Notes        string
 	RotationDays string
 	Secret       string
+	GenEntropy   float64 // оценка энтропии сгенерированного секрета (бит); 0 — не показывать
 }

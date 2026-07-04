@@ -13,6 +13,7 @@ import (
 	"foxhole/internal/contour"
 	"foxhole/internal/crypto"
 	"foxhole/internal/otp"
+	"foxhole/internal/pwgen"
 	"foxhole/internal/vault"
 )
 
@@ -164,6 +165,29 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		redirect(w, r, "/vault")
+	})
+}
+
+// handleGenerate — серверный (без JS) путь генерации секрета: сервер создаёт случайную
+// строку через CSPRNG и повторно рендерит форму с предзаполненным значением, сохраняя
+// прочие поля. Значение приходит в POST-теле и уходит в форму (не в URL/историю; no-store
+// уже стоит), не логируется. Скрытое поле gen_action хранит настоящий Action формы
+// (создание или правку), чтобы один эндпоинт обслуживал оба потока. С включённым JS этот
+// путь не задействуется — клиент генерирует локально (см. static/app.js).
+func (s *Server) handleGenerate(w http.ResponseWriter, r *http.Request) {
+	s.withSession(w, r, func(_ *contour.Session, csrf string) {
+		action := orDefault(r.PostFormValue("gen_action"), "/vault/new")
+		label := "Добавить"
+		if action != "/vault/new" {
+			label = "Сохранить"
+		}
+		fd := formFromRequest(r, action, label)
+		opts := pwgen.DefaultOptions()
+		if secret, err := pwgen.Random(opts); err == nil {
+			fd.Secret = secret
+			fd.GenEntropy = pwgen.RandomEntropy(opts)
+		}
+		s.html(w, "form", viewData{Authed: true, CSRF: csrf, Form: fd})
 	})
 }
 
