@@ -1,0 +1,56 @@
+{{define "title"}}Генератор ников{{end}}
+{{define "content"}}
+<h1>Генератор никнеймов</h1>
+<p class="muted small">Разностилевой офлайн-генератор для псевдонимов, XMPP-JID и ников в комнатах.
+Всё считается локально (crypto/rand, встроенные лексиконы).
+<strong>Доступность ников на сервисах не проверяется</strong> — оценка редкости чисто
+эвристическая (сетевая проверка была бы утечкой намерений).</p>
+
+{{/* Генерация серверная, без JS: POST перерисовывает эту же страницу с батчем.
+     Ники приходят в теле ответа, не в URL/истории; no-store уже стоит. */}}
+<form method="post" action="/nick/gen" class="card" autocomplete="off">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <label>Сколько<input type="number" name="count" min="1" max="64" value="{{.Nick.Count}}"></label>
+  <label>Стиль
+    <select name="style">
+      <option value=""{{if eq .Nick.Style ""}} selected{{end}}>микс (все стили)</option>
+      {{range .Nick.Styles}}<option value="{{.}}"{{if eq . $.Nick.Style}} selected{{end}}>{{.}}</option>{{end}}
+    </select>
+  </label>
+  <label>Уклон
+    <select name="level">
+      <option value="realistic"{{if eq .Nick.Level -1}} selected{{end}}>реалистичнее</option>
+      <option value="balanced"{{if eq .Nick.Level 0}} selected{{end}}>сбалансированно</option>
+      <option value="unique"{{if eq .Nick.Level 1}} selected{{end}}>уникальнее</option>
+    </select>
+  </label>
+  <label>Тема (для составных)
+    <select name="theme">
+      <option value=""{{if eq .Nick.Theme ""}} selected{{end}}>любая</option>
+      {{range .Nick.Themes}}<option value="{{.}}"{{if eq . $.Nick.Theme}} selected{{end}}>{{.}}</option>{{end}}
+    </select>
+  </label>
+  <label>Культура (для имён)
+    <select name="culture">
+      <option value=""{{if eq .Nick.Culture ""}} selected{{end}}>любая</option>
+      {{range .Nick.Cultures}}<option value="{{.}}"{{if eq . $.Nick.Culture}} selected{{end}}>{{.}}</option>{{end}}
+    </select>
+  </label>
+  <label>Потолок длины (0 = без ограничения)<input type="number" name="len" min="0" value="{{if .Nick.Length}}{{.Nick.Length}}{{end}}" placeholder="без ограничения"></label>
+  <button type="submit">Сгенерировать ники</button>
+</form>
+
+{{if .Nick.Candidates}}
+<h2>Кандидаты</h2>
+<ul class="nicklist">
+  {{range .Nick.Candidates}}
+  <li>
+    <code class="nick">{{.Nick}}</code>
+    <span class="muted small">{{.Style}} · ≈{{printf "%.0f" .EntropyBits}} бит · {{.RarityHint}}</span>
+  </li>
+  {{end}}
+</ul>
+<p class="muted small">Напоминание: занятость не проверялась. Не используйте один и тот же ник
+для несвязываемых личностей.</p>
+{{end}}
+{{end}}

@@ -9,6 +9,7 @@ import (
 
 	"foxhole/internal/chat"
 	"foxhole/internal/links"
+	"foxhole/internal/nickgen"
 	"foxhole/internal/vault"
 )
 
@@ -55,7 +56,7 @@ type templateSet struct {
 
 func parseTemplates() *templateSet {
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"login", "setup", "list", "view", "form", "settings", "links", "links_form"} {
+	for _, name := range []string{"login", "setup", "list", "view", "form", "settings", "links", "links_form", "nick"} {
 		pages[name] = template.Must(template.New(name).Funcs(tplFuncs).ParseFS(tplFS,
 			"templates/layout.html", "templates/"+name+".html"))
 	}
@@ -102,6 +103,9 @@ type viewData struct {
 	// раздел «Ссылки»
 	Links    []links.Link
 	LinkForm *linkFormData
+
+	// утилита генерации никнеймов
+	Nick *nickView
 
 	// чат
 	Accounts      []chat.Account
@@ -163,6 +167,34 @@ type linkFormData struct {
 	URL         string
 	Tags        string
 	Notes       string
+}
+
+// nickView — данные утилиты генерации никнеймов: результат батча и эхо элементов
+// формы (генерация серверная, без JS: POST повторно рендерит эту же страницу).
+type nickView struct {
+	Candidates []nickgen.Candidate
+	Count      int
+	Length     int
+	Style      string
+	Level      int // nickgen.LevelRealistic..LevelUnique
+	Theme      string
+	Culture    string
+
+	// справочники для выпадающих списков формы
+	Styles   []string
+	Themes   []string
+	Cultures []string
+}
+
+// newNickView — вид с дефолтами формы (пустой батч).
+func newNickView() *nickView {
+	return &nickView{
+		Count:    nickgen.DefaultCount,
+		Level:    nickgen.LevelBalanced,
+		Styles:   nickgen.StyleNames(),
+		Themes:   nickgen.Themes(),
+		Cultures: nickgen.Cultures(),
+	}
 }
 
 // formData — данные формы создания/редактирования.

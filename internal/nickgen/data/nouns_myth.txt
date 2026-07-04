@@ -1,0 +1,23 @@
+# Тема myth.
+oracle
+phoenix
+golem
+sphinx
+kraken
+titan
+wraith
+druid
+hydra
+valkyrie
+griffin
+banshee
+cyclops
+chimera
+seraph
+gorgon
+naiad
+basilisk
+minotaur
+specter
+warden
+harbinger

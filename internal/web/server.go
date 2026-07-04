@@ -130,6 +130,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /links/{id}/edit", s.requireAuth(s.handleLinksUpdate))
 	mux.HandleFunc("POST /links/{id}/delete", s.requireAuth(s.handleLinksDelete))
 
+	mux.HandleFunc("GET /nick", s.requireAuth(s.handleNickForm))
+	mux.HandleFunc("POST /nick/gen", s.requireAuth(s.handleNickGen))
+
 	mux.HandleFunc("GET /settings", s.requireAuth(s.handleSettings))
 	mux.HandleFunc("POST /settings/passwd", s.requireAuth(s.handlePasswd))
 	mux.HandleFunc("POST /settings/duress", s.requireAuth(s.handleSetDuress))
