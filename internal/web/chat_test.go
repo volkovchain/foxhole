@@ -713,6 +713,51 @@ func TestChatSingleScreen(t *testing.T) {
 	}
 }
 
+// TestChatSearchUI — поиск по истории чата на едином экране: /chat?q= находит сообщения,
+// подсвечивает совпадение и ведёт на нужный тред; пустое/безрезультатное состояние корректно.
+func TestChatSearchUI(t *testing.T) {
+	ts := httptest.NewServer(func() http.Handler { s, _, _ := newTestServer(t); return s.Handler() }())
+	defer ts.Close()
+	cl, csrf, accID := loginAddConnect(t, ts, "me@jabber.example")
+
+	peer := "bob@jabber.example"
+	// исходящее сохраняется синхронно (eng.Send аппендит до возврата) — ждать эхо не нужно.
+	resp, err := cl.PostForm(ts.URL+"/chat/send", url.Values{
+		"csrf": {csrf}, "account": {accID}, "peer": {peer}, "body": {"договорились на завтра"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	// поиск по слову из тела: одно совпадение с подсветкой и ссылкой на тред собеседника.
+	found := body(t, mustGet(t, cl, ts.URL+"/chat?"+url.Values{"account": {accID}, "q": {"завтра"}}.Encode()))
+	if !strings.Contains(found, "Поиск: «завтра»") {
+		t.Fatalf("нет заголовка поиска: %s", found)
+	}
+	if !strings.Contains(found, "<mark>завтра</mark>") {
+		t.Fatalf("совпадение не подсвечено <mark>: %s", found)
+	}
+	if !strings.Contains(found, `href="/chat?account=`+accID) || !strings.Contains(found, "peer="+url.QueryEscape(peer)) {
+		t.Fatalf("нет ссылки на тред собеседника: %s", found)
+	}
+
+	// нет совпадений → внятное пустое состояние.
+	none := body(t, mustGet(t, cl, ts.URL+"/chat?"+url.Values{"account": {accID}, "q": {"нетакогослова"}}.Encode()))
+	if !strings.Contains(none, "Ничего не найдено") {
+		t.Fatalf("ожидалось «Ничего не найдено»: %s", none)
+	}
+
+	// пустой запрос → обычный экран (плейсхолдер основной панели, без панели поиска).
+	plain := body(t, mustGet(t, cl, ts.URL+"/chat"))
+	if strings.Contains(plain, "Поиск: «") {
+		t.Fatalf("на /chat без q не должно быть панели поиска: %s", plain)
+	}
+	if !strings.Contains(plain, "Выберите диалог") {
+		t.Fatalf("нет плейсхолдера основной панели: %s", plain)
+	}
+}
+
 // TestChatLegacyRedirects — старые закладки /chat/thread и /chat/room ведут на единый экран.
 func TestChatLegacyRedirects(t *testing.T) {
 	ts := httptest.NewServer(func() http.Handler { s, _, _ := newTestServer(t); return s.Handler() }())

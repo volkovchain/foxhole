@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"html/template"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -22,6 +23,7 @@ const threadHistoryLimit = 200
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	peer := r.URL.Query().Get("peer")
 	room := r.URL.Query().Get("room")
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
 	s.withSession(w, r, func(sess *contour.Session, csrf string) {
 		st := sess.Chat()
 		vd := viewData{Authed: true, CSRF: csrf, Accounts: st.ListAccounts()}
@@ -34,7 +36,11 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 
 		// Выбранную панель считаем ПЕРЕД списком: MarkRead должен лечь до чтения
 		// счётчиков непрочитанного, иначе открытый тред покажет устаревший счётчик.
+		// Поиск (q) имеет приоритет в основной панели: не трогаем тред/MarkRead.
 		switch {
+		case query != "":
+			vd.Selected, vd.Query, vd.AccountID = "search", query, account
+			vd.Results, vd.ResultsLimited = buildSearchResults(st.Search(account, query), query)
 		case peer != "":
 			vd.Selected, vd.Peer, vd.AccountID = "peer", peer, account
 			vd.Thread, vd.HistoryLimited = tailMessages(st.Thread(account, peer))
@@ -72,6 +78,98 @@ func tailMessages(msgs []chat.Message) ([]chat.Message, bool) {
 		return msgs[len(msgs)-threadHistoryLimit:], true
 	}
 	return msgs, false
+}
+
+// searchResultLimit — максимум строк результата поиска на странице (держит страницу лёгкой
+// за Tor); при усечении показываем пометку. snippetRadius — сколько символов тела показываем
+// по обе стороны от найденного совпадения.
+const (
+	searchResultLimit = 200
+	snippetRadius     = 60
+)
+
+// buildSearchResults превращает найденные сообщения в строки для шаблона (ссылка на тред/комнату
+// + безопасный подсвеченный сниппет) и подрезает их до searchResultLimit.
+func buildSearchResults(msgs []chat.Message, query string) ([]searchResult, bool) {
+	limited := false
+	if len(msgs) > searchResultLimit {
+		msgs = msgs[:searchResultLimit]
+		limited = true
+	}
+	out := make([]searchResult, 0, len(msgs))
+	for _, m := range msgs {
+		u := threadURL(m.Account, m.Peer)
+		if m.Room {
+			u = roomURL(m.Account, m.Peer)
+		}
+		out = append(out, searchResult{
+			Room: m.Room, Peer: m.Peer, Nick: m.Nick, Out: m.Out, Time: m.Time,
+			URL: u, Snippet: highlightSnippet(m.Body, query),
+		})
+	}
+	return out, limited
+}
+
+// highlightSnippet вырезает окно тела вокруг первого совпадения query и возвращает БЕЗОПАСНЫЙ
+// HTML: каждая часть экранируется через html/template, само совпадение оборачивается в <mark>.
+// Тело сообщения не доверенное, поэтому подсветку строим только так (без inline-стилей/скриптов).
+// Совпадение ищем в рунах; если ToLower меняет число рун (редкие юникод-случаи, где длины
+// расходятся) — подсветку опускаем и показываем начало тела как есть.
+func highlightSnippet(body, query string) template.HTML {
+	orig := []rune(body)
+	lowBody := []rune(strings.ToLower(body))
+	lowQuery := []rune(strings.ToLower(query))
+	pos := -1
+	if len(lowBody) == len(orig) {
+		pos = runeIndex(lowBody, lowQuery)
+	}
+	if pos < 0 { // совпадение по peer/nick (не по телу) или расхождение длин — без подсветки
+		return clipEscape(orig, 0, min(2*snippetRadius, len(orig)))
+	}
+	start := max(pos-snippetRadius, 0)
+	end := min(pos+len(lowQuery)+snippetRadius, len(orig))
+	var b strings.Builder
+	if start > 0 {
+		b.WriteString("…")
+	}
+	b.WriteString(template.HTMLEscapeString(string(orig[start:pos])))
+	b.WriteString("<mark>")
+	b.WriteString(template.HTMLEscapeString(string(orig[pos : pos+len(lowQuery)])))
+	b.WriteString("</mark>")
+	b.WriteString(template.HTMLEscapeString(string(orig[pos+len(lowQuery) : end])))
+	if end < len(orig) {
+		b.WriteString("…")
+	}
+	return template.HTML(b.String())
+}
+
+// clipEscape экранирует срез рун [start:end] и добавляет «…», если хвост обрезан.
+func clipEscape(runes []rune, start, end int) template.HTML {
+	s := template.HTMLEscapeString(string(runes[start:end]))
+	if end < len(runes) {
+		s += "…"
+	}
+	return template.HTML(s)
+}
+
+// runeIndex — индекс первого вхождения needle в hay (в рунах) или -1.
+func runeIndex(hay, needle []rune) int {
+	if len(needle) == 0 {
+		return -1
+	}
+	for i := 0; i+len(needle) <= len(hay); i++ {
+		match := true
+		for j := range needle {
+			if hay[i+j] != needle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return i
+		}
+	}
+	return -1
 }
 
 // --- live-обновления (поллинг) ---

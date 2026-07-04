@@ -22,6 +22,13 @@
     </div>
 
     {{if .ActiveAccount}}
+      <form method="get" action="/chat" class="search" role="search">
+        <input type="hidden" name="account" value="{{.ActiveAccount}}">
+        <input type="search" name="q" value="{{.Query}}" placeholder="Поиск по переписке…">
+        <button type="submit">Найти</button>
+        {{if .Query}}<a class="btn ghost" href="/chat">Сбросить</a>{{end}}
+      </form>
+
       {{if .Pending}}
       <div class="otr otr-off">
         <p><strong>Запросы на добавление</strong></p>
@@ -127,6 +134,8 @@
       {{template "threadPane" .}}
     {{else if eq .Selected "room"}}
       {{template "roomPane" .}}
+    {{else if eq .Selected "search"}}
+      {{template "searchPane" .}}
     {{else}}
       <div class="empty">
         {{if .ActiveAccount}}

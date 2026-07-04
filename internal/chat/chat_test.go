@@ -92,6 +92,57 @@ func TestMessagesAfter(t *testing.T) {
 	}
 }
 
+func TestSearch(t *testing.T) {
+	s, _, _ := tmpStore(t)
+	base := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	s.AppendOutgoing("a", "bob@x", "Привет, как дела", base)
+	s.AppendIncoming("a", "bob@x", "Дела отличные", base.Add(time.Second))
+	s.AppendRoomMessage("a", "room@conf.x", "carol", "обсуждаем ДЕЛА", true, base.Add(2*time.Second))
+	// шум: другая учётка не должна попадать в результаты
+	s.AppendOutgoing("b", "eve@x", "чужие дела", base.Add(3*time.Second))
+
+	got := s.Search("a", "дела")
+	if len(got) != 3 {
+		t.Fatalf("ожидалось 3 совпадения (1:1 + room, обе учётки «a»), получено %d: %+v", len(got), got)
+	}
+	// сортировка по убыванию времени — свежее сверху
+	if !got[0].Time.After(got[1].Time) || !got[1].Time.After(got[2].Time) {
+		t.Fatalf("результаты не отсортированы по убыванию времени: %+v", got)
+	}
+	// оба типа присутствуют
+	var has1x1, hasRoom bool
+	for _, m := range got {
+		if m.Account != "a" {
+			t.Fatalf("в результат попала чужая учётка: %+v", m)
+		}
+		if m.Room {
+			hasRoom = true
+		} else {
+			has1x1 = true
+		}
+	}
+	if !has1x1 || !hasRoom {
+		t.Fatalf("ожидались и 1:1, и групповые сообщения: %+v", got)
+	}
+
+	// совпадение по нику собеседника в комнате
+	if got := s.Search("a", "carol"); len(got) != 1 || !got[0].Room {
+		t.Fatalf("поиск по нику: %+v", got)
+	}
+	// совпадение по JID собеседника
+	if got := s.Search("a", "bob@x"); len(got) != 2 {
+		t.Fatalf("поиск по JID собеседника должен дать 2 сообщения диалога: %+v", got)
+	}
+	// пустой запрос → nil
+	if got := s.Search("a", "   "); got != nil {
+		t.Fatalf("пустой запрос должен вернуть nil, получено %+v", got)
+	}
+	// нет совпадений
+	if got := s.Search("a", "нетакого"); len(got) != 0 {
+		t.Fatalf("ожидалось пусто, получено %+v", got)
+	}
+}
+
 func TestMessagePersistRoundTrip(t *testing.T) {
 	s, path, dek := tmpStore(t)
 	a, _ := s.AddAccount(Account{JID: "me@x", Password: "p"})

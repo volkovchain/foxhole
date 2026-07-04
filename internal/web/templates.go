@@ -119,9 +119,13 @@ type viewData struct {
 	Contacts      []chat.Contact
 	Pending       []string
 
-	// единый экран чата: что открыто в основной панели ("peer" | "room" | "")
+	// единый экран чата: что открыто в основной панели ("peer" | "room" | "search" | "")
 	Selected       string
 	HistoryLimited bool // история треда/комнаты подрезана до лимита
+
+	// поиск по истории чата (Selected == "search"; Query переиспользуется как строка запроса)
+	Results        []searchResult
+	ResultsLimited bool // результаты подрезаны до лимита
 
 	// групповые чаты (MUC)
 	Rooms      []chat.RoomConversation
@@ -130,6 +134,18 @@ type viewData struct {
 	RoomNick   string // наш ник в комнате
 	Occupants  []chat.Occupant
 	Subject    string
+}
+
+// searchResult — одна строка результата поиска по истории чата: откуда сообщение (собеседник
+// или комната), автор, время, сниппет тела с подсвеченным совпадением и ссылка на тред/комнату.
+type searchResult struct {
+	Room    bool
+	Peer    string // JID собеседника (1:1) или комнаты (MUC)
+	Nick    string // ник автора (только для Room)
+	Out     bool   // исходящее
+	Time    time.Time
+	URL     string        // ссылка на /chat?…peer= | …room=
+	Snippet template.HTML // экранированный сниппет тела с <mark> вокруг совпадения
 }
 
 // recordRow — строка списка.
