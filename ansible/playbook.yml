@@ -1,0 +1,7 @@
+---
+- name: Развернуть приватный XMPP-сервер
+  hosts: xmpp
+  become: true
+  gather_facts: true
+  roles:
+    - xmpp

@@ -1,0 +1,22 @@
+# Скопируйте в inventory.ini и подставьте адрес сервера.
+# Для варианта Tor заходить на сервер лучше тоже через Tor:
+#   ansible_ssh_common_args='-o ProxyCommand="nc -X 5 -x 127.0.0.1:9050 %h %p"'
+
+[xmpp]
+myserver ansible_host=203.0.113.10 ansible_user=root
+
+[xmpp:vars]
+# --- режим ---
+xmpp_mode=tor            # tor | clearnet
+
+# --- пользователь ---
+xmpp_user=you
+# xmpp_password НЕ храните здесь. Передавайте через vault или --extra-vars:
+#   ansible-playbook playbook.yml -i inventory.ini -e "xmpp_password=$(openssl rand -base64 24)"
+
+# --- clearnet-only ---
+# xmpp_domain=xmpp.example.com
+# letsencrypt_email=admin@example.com
+
+# --- ssh (если не 22) ---
+# ssh_port=22

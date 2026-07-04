@@ -1,0 +1,10 @@
+---
+- name: Restart prosody
+  ansible.builtin.systemd:
+    name: prosody
+    state: restarted
+
+- name: Restart tor
+  ansible.builtin.systemd:
+    name: tor@default
+    state: restarted

@@ -1,0 +1,23 @@
+---
+# Режим развёртывания: tor | clearnet
+xmpp_mode: tor
+
+# JID-домен виртуального хоста.
+#   - clearnet: ОБЯЗАТЕЛЬНО указать свой домен (например xmpp.example.com)
+#   - tor: оставить пустым — заполнится сгенерированным .onion автоматически
+xmpp_domain: ""
+
+# Единственный пользователь
+xmpp_user: "you"
+# xmpp_password: задать через ansible-vault или --extra-vars (в дефолтах не храним)
+
+# Приватность
+xmpp_disable_federation: true      # выключить s2s (нет метаданных с чужими серверами)
+xmpp_archive_expires_after: "1w"   # срок хранения MAM; "0" — не хранить вовсе
+xmpp_c2s_rate_limit: "10kb/s"
+
+# SSH-порт (разрешается в ufw)
+ssh_port: 22
+
+# Только для clearnet
+letsencrypt_email: ""              # e-mail для Let's Encrypt (можно оставить пустым -> --register-unsafely-without-email)
