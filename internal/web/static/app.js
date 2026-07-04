@@ -39,18 +39,35 @@
     return out;
   }
 
+  // entropyBits — та же формула, что на сервере (pwgen): len*log2(|alphabet|).
+  function entropyBits(len) {
+    return Math.round(len * (Math.log(CHARS.length) / Math.LN2));
+  }
+
   var buttons = document.querySelectorAll("[data-genpw]");
   for (var b = 0; b < buttons.length; b++) {
     (function (btn) {
-      btn.addEventListener("click", function () {
+      btn.addEventListener("click", function (ev) {
         var target = document.getElementById(btn.getAttribute("data-genpw"));
         if (!target) return;
         var pw = generate(GEN_LEN);
+        // Нет браузерного CSPRNG — не мешаем серверному пути: даём кнопке (type=submit)
+        // отправить форму на /vault/gen, где секрет сгенерирует сервер.
         if (!pw) return;
+        // CSPRNG есть — генерируем локально и гасим submit (без раунд-трипа на сервер).
+        if (ev && ev.preventDefault) ev.preventDefault();
         target.value = pw;
         // Показать сгенерированное (поле может быть type=password): переключаем на text.
         if (target.type === "password") target.type = "text";
         target.focus();
+        // Оценка энтропии в тот же элемент, что заполняет серверный путь.
+        var noteId = btn.getAttribute("data-entropy");
+        var note = noteId && document.getElementById(noteId);
+        if (note) {
+          note.textContent =
+            "оценка стойкости сгенерированного секрета: ≈ " + entropyBits(GEN_LEN) + " бит";
+          note.removeAttribute("hidden");
+        }
       });
     })(buttons[b]);
   }

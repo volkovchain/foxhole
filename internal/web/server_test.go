@@ -1,6 +1,7 @@
 package web
 
 import (
+	"html"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -140,6 +141,61 @@ func TestSetupLoginAndCRUD(t *testing.T) {
 	view := body(t, mustGet(t, cl, ts.URL+"/vault/"+m[1]))
 	if !strings.Contains(view, "hunter2") {
 		t.Fatalf("карточка без секрета: %s", view)
+	}
+}
+
+var secretValRe = regexp.MustCompile(`id="secret"[^>]*value="([^"]*)"`)
+
+// TestGeneratePrefill проверяет серверный (без JS) путь генерации: POST /vault/gen
+// перерисовывает форму с непустым секретом (не редиректит, не через GET), сохраняет
+// прочие поля и целевой Action, показывает оценку энтропии, не ослабляет CSP.
+func TestGeneratePrefill(t *testing.T) {
+	s, _, _ := newTestServer(t)
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+	cl := newClient(t)
+	doSetup(t, cl, ts.URL, "login", "duress")
+	doLogin(t, cl, ts.URL, "login").Body.Close()
+	csrf := grabCSRF(t, cl, ts.URL)
+
+	resp, err := cl.PostForm(ts.URL+"/vault/gen", url.Values{
+		"csrf": {csrf}, "title": {"GitHub"}, "type": {"password"},
+		"username": {"neo"}, "secret": {""}, "gen_action": {"/vault/new"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("gen: ожидался 200 (перерисовка формы), получен %d", resp.StatusCode)
+	}
+	if loc := resp.Header.Get("Location"); loc != "" {
+		t.Fatalf("gen не должен редиректить, Location=%q", loc)
+	}
+	// CSP не ослаблена: тот же строгий заголовок, что и на остальных страницах контура.
+	if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") || !strings.Contains(csp, "script-src 'self'") {
+		t.Fatalf("неожиданный CSP: %q", csp)
+	}
+	page := body(t, resp)
+
+	m := secretValRe.FindStringSubmatch(page)
+	if m == nil || m[1] == "" {
+		t.Fatalf("секрет не предзаполнен в форме: %s", page)
+	}
+	// В value спецсимволы (&,<,>,") экранированы html/template — снимаем экранирование
+	// перед подсчётом реальной длины секрета.
+	secret := html.UnescapeString(m[1])
+	if l := len([]rune(secret)); l != 20 { // pwgen.DefaultLength
+		t.Errorf("длина сгенерированного секрета %d, ожидалось 20 (raw %q)", l, m[1])
+	}
+	// Прочие поля сохранены; форма нацелена обратно на создание.
+	if !strings.Contains(page, `value="GitHub"`) || !strings.Contains(page, `value="neo"`) {
+		t.Error("gen не сохранил введённые поля формы")
+	}
+	if !strings.Contains(page, `action="/vault/new"`) || !strings.Contains(page, `name="gen_action" value="/vault/new"`) {
+		t.Error("gen не сохранил целевой Action формы")
+	}
+	if !strings.Contains(page, "оценка стойкости") || !strings.Contains(page, "бит") {
+		t.Error("gen не показал оценку энтропии")
 	}
 }
 

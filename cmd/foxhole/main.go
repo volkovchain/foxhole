@@ -10,6 +10,7 @@ package main
 
 import (
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,6 +24,7 @@ import (
 	"foxhole/internal/contour"
 	"foxhole/internal/crypto"
 	"foxhole/internal/otp"
+	"foxhole/internal/pwgen"
 	"foxhole/internal/vault"
 )
 
@@ -53,6 +55,8 @@ func main() {
 		err = cmdRotate(os.Args[2:])
 	case "totp":
 		err = cmdTOTP(os.Args[2:])
+	case "gen":
+		err = cmdGen(os.Args[2:])
 	case "due":
 		err = cmdDue()
 	case "passwd":
@@ -84,6 +88,7 @@ func usage() {
   foxhole rm  <id|title>     удалить доступ
   foxhole rotate <id|title>  заменить секрет (старый уходит в историю)
   foxhole totp <id|title>    показать текущий код TOTP (2FA)
+  foxhole gen [флаги]        сгенерировать секрет (diceware-фраза или строка) + энтропию
   foxhole due                доступы с просроченной ротацией
   foxhole passwd             сменить пароль входа
   foxhole set-duress         сменить duress-пароль
@@ -327,6 +332,62 @@ func normalizeTOTP(r *vault.Record) error {
 	if r.Username == "" && k.Account != "" {
 		r.Username = k.Account
 	}
+	return nil
+}
+
+// cmdGen генерирует секрет офлайн через crypto/rand и печатает его в stdout, а оценку
+// энтропии — в stderr (чтобы секрет чисто пайпился, а диагностика не смешивалась). По
+// умолчанию — diceware-фраза; флаг --len N переключает на случайную строку. Ключ не
+// открывается: команда не трогает контур. Секрет не логируется.
+func cmdGen(args []string) error {
+	fs := flag.NewFlagSet("gen", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	var (
+		words       = fs.Int("words", pwgen.DefaultWords, "число слов diceware-фразы")
+		length      = fs.Int("len", 0, "длина случайной строки; >0 включает режим строки вместо фразы")
+		sep         = fs.String("sep", pwgen.DefaultSep, "разделитель слов в парольной фразе")
+		lower       = fs.Bool("lower", true, "включать строчные буквы (режим строки)")
+		upper       = fs.Bool("upper", true, "включать заглавные буквы (режим строки)")
+		digits      = fs.Bool("digits", true, "включать цифры (режим строки)")
+		symbols     = fs.Bool("symbols", true, "включать спецсимволы (режим строки)")
+		noAmbiguous = fs.Bool("no-ambiguous", false, "исключать легко путаемые символы O0oIl1| (режим строки)")
+	)
+	fs.Usage = func() {
+		fmt.Fprintf(os.Stderr,
+			"foxhole gen — сгенерировать секрет (офлайн, crypto/rand)\n\n"+
+				"По умолчанию: diceware-фраза из %d слов. С флагом --len N — случайная строка.\n"+
+				"Класс можно отключить формой --symbols=false.\n\nФлаги:\n",
+			pwgen.DefaultWords)
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil // -h/--help: usage уже напечатан
+		}
+		return err
+	}
+
+	var (
+		secret  string
+		entropy float64
+		err     error
+	)
+	if *length > 0 {
+		opts := pwgen.Options{
+			Length: *length, Lower: *lower, Upper: *upper,
+			Digits: *digits, Symbols: *symbols, NoAmbiguous: *noAmbiguous,
+		}
+		secret, err = pwgen.Random(opts)
+		entropy = pwgen.RandomEntropy(opts)
+	} else {
+		secret, err = pwgen.Passphrase(*words, *sep)
+		entropy = pwgen.PassphraseEntropy(*words)
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Println(secret)
+	fmt.Fprintf(os.Stderr, "энтропия ≈ %.1f бит\n", entropy)
 	return nil
 }
 

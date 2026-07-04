@@ -116,6 +116,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /vault", s.requireAuth(s.handleList))
 	mux.HandleFunc("GET /vault/new", s.requireAuth(s.handleNewForm))
 	mux.HandleFunc("POST /vault/new", s.requireAuth(s.handleCreate))
+	mux.HandleFunc("POST /vault/gen", s.requireAuth(s.handleGenerate))
 	mux.HandleFunc("GET /vault/{id}", s.requireAuth(s.handleView))
 	mux.HandleFunc("GET /vault/{id}/edit", s.requireAuth(s.handleEditForm))
 	mux.HandleFunc("POST /vault/{id}/edit", s.requireAuth(s.handleUpdate))
