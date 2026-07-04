@@ -1,0 +1,74 @@
+-- {{ ansible_managed }}
+-- Приватный одноюзерный XMPP-сервер. Режим: {{ xmpp_mode }}
+
+admins = { "{{ xmpp_user }}@{{ xmpp_domain }}" }
+
+modules_enabled = {
+    "roster";
+    "saslauth";
+    "tls";
+    "disco";
+    "carbons";        -- синхронизация между устройствами
+    "pep";            -- нужно для OMEMO (хранение ключей)
+    "private";
+    "blocklist";
+    "vcard4";
+    "vcard_legacy";
+    "ping";
+    "smacks";         -- устойчивость соединения (мобильники)
+    "csi_simple";     -- экономия батареи
+    "mam";            -- архив сообщений (см. настройку ниже)
+    "bookmarks";
+    "limits";
+{% if not xmpp_disable_federation %}
+    "dialback";       -- s2s аутентификация
+{% endif %}
+}
+
+modules_disabled = {
+    "announce";
+    "welcome";
+    "motd";
+{% if xmpp_disable_federation %}
+    "s2s";            -- федерация выключена: нет метаданных с чужими серверами
+{% endif %}
+}
+
+-- Регистрация через клиента запрещена — пользователь создаётся вручную
+allow_registration = false
+
+-- Требуем шифрование везде
+c2s_require_encryption = true
+s2s_require_encryption = true
+s2s_secure_auth = true
+
+-- Минимизация данных
+archive_expires_after = "{{ xmpp_archive_expires_after }}"
+default_archive_policy = false     -- не архивировать, пока клиент явно не попросит
+
+-- Логи только в консоль (journald), без файлов с IP/JID
+log = {
+    { levels = { min = "warn" }, to = "console" };
+}
+
+-- Хранилище — локальный SQLite
+storage = "sql"
+sql = { driver = "SQLite3", database = "prosody.sqlite" }
+
+-- Анти-абьюз лимиты
+limits = {
+    c2s = { rate = "{{ xmpp_c2s_rate_limit }}"; };
+}
+
+{% if xmpp_mode == "tor" %}
+-- Tor проксирует соединения; слушаем только localhost, наружу ничего не торчит
+interfaces = { "127.0.0.1" }
+{% endif %}
+
+VirtualHost "{{ xmpp_domain }}"
+{% if xmpp_mode == "clearnet" %}
+    ssl = {
+        certificate = "/etc/prosody/certs/{{ xmpp_domain }}.crt";
+        key = "/etc/prosody/certs/{{ xmpp_domain }}.key";
+    }
+{% endif %}

@@ -1,0 +1,45 @@
+---
+- name: Проверить, что домен указан для clearnet
+  ansible.builtin.assert:
+    that:
+      - xmpp_domain | length > 0
+    fail_msg: "Для режима clearnet задайте xmpp_domain (свой домен с настроенными A/SRV-записями)."
+
+- name: Установить certbot
+  ansible.builtin.apt:
+    name: certbot
+    state: present
+
+- name: UFW — открыть порты XMPP
+  community.general.ufw:
+    rule: allow
+    port: "{{ item.port }}"
+    proto: tcp
+  loop:
+    - { port: "5222" }   # c2s
+    - { port: "5269" }   # s2s (нужен только при включённой федерации)
+    - { port: "80" }     # временно для certbot --standalone (ACME http-01)
+
+- name: Получить сертификат Let's Encrypt (standalone)
+  ansible.builtin.command:
+    cmd: >-
+      certbot certonly --standalone --non-interactive --agree-tos
+      {% if letsencrypt_email | length > 0 %}-m {{ letsencrypt_email }}{% else %}--register-unsafely-without-email{% endif %}
+      -d {{ xmpp_domain }}
+    creates: "/etc/letsencrypt/live/{{ xmpp_domain }}/fullchain.pem"
+
+- name: Импортировать сертификат в Prosody
+  ansible.builtin.command:
+    cmd: "prosodyctl --root cert import /etc/letsencrypt/live/{{ xmpp_domain }}"
+  register: cert_import
+  changed_when: "'Imported' in cert_import.stdout or cert_import.rc == 0"
+  notify: Restart prosody
+
+- name: Хук автообновления сертификата (перезапуск Prosody)
+  ansible.builtin.copy:
+    dest: /etc/letsencrypt/renewal-hooks/deploy/prosody-import.sh
+    mode: "0755"
+    content: |
+      #!/bin/sh
+      prosodyctl --root cert import /etc/letsencrypt/live/{{ xmpp_domain }}
+      systemctl reload prosody 2>/dev/null || systemctl restart prosody
