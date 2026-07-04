@@ -331,6 +331,35 @@ func (s *Store) MessagesAfter(account, peer string, room bool, afterID string, l
 	return out
 }
 
+// Search возвращает сообщения учётки, тело/собеседник/ник которых содержат query (подстрока
+// без учёта регистра), отсортированные по УБЫВАНИЮ времени (свежие сверху — как результаты
+// поиска, а не как тред). Охватывает и 1:1, и групповые (Room) сообщения. Линейный проход под
+// s.mu — персональный масштаб, как Conversations. Пустой query → nil (обычный экран рисует web).
+//
+// Секретность: тела уже расшифрованы в RAM под DEK на время сессии — нового at-rest-раскрытия
+// нет. Запрос сюда приходит из web-слоя и не логируется.
+func (s *Store) Search(account, query string) []Message {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []Message
+	for _, m := range s.messages {
+		if m.Account != account {
+			continue
+		}
+		if strings.Contains(strings.ToLower(m.Body), q) ||
+			strings.Contains(strings.ToLower(m.Peer), q) ||
+			strings.Contains(strings.ToLower(m.Nick), q) {
+			out = append(out, m)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Time.After(out[j].Time) })
+	return out
+}
+
 // Conversations возвращает сводки диалогов 1:1 учётки, отсортированные по убыванию времени.
 // Групповые чаты сюда не входят — для них RoomConversations.
 func (s *Store) Conversations(account string) []Conversation {

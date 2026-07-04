@@ -83,3 +83,28 @@
 {{/* msgRow — одна строка 1:1-сообщения. Общий partial для полной страницы и live-ответа
      (/chat/events, отправка через fetch). data-id — курсор и ключ дедупликации на клиенте. */}}
 {{define "msgRow"}}<div class="msg {{if .Out}}out{{else}}in{{end}}" data-id="{{.ID}}"><span class="body">{{.Body}}</span><span class="muted small time">{{.Time.Format "15:04"}}</span></div>{{end}}
+
+{{/* searchPane — результаты поиска по истории чата (Selected == "search"). Сниппет уже
+     экранирован сервером (template.HTML с безопасным <mark>). */}}
+{{define "searchPane"}}
+<div class="pane-head">
+  <a href="/chat" class="back">← Список</a>
+  <strong class="pane-title">Поиск: «{{.Query}}»</strong>
+</div>
+{{if .Results}}
+  {{if .ResultsLimited}}<p class="muted small center">Показаны первые {{len .Results}} совпадений — уточните запрос.</p>{{end}}
+  <ul class="convs search-results">
+    {{range .Results}}
+    <li>
+      <a href="{{.URL}}">
+        <span class="jid">{{if .Room}}👥 {{end}}{{.Peer}}{{if and .Room .Nick}} · {{.Nick}}{{end}}</span>
+        <span class="muted small time">{{.Time.Format "02.01 15:04"}}</span>
+      </a>
+      <span class="body">{{if .Out}}→ {{end}}{{.Snippet}}</span>
+    </li>
+    {{end}}
+  </ul>
+{{else}}
+  <div class="empty"><p class="muted">Ничего не найдено по запросу «{{.Query}}».</p></div>
+{{end}}
+{{end}}
