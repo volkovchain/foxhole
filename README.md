@@ -164,6 +164,8 @@ export FOXHOLE_DIR=~/.local/share/foxhole      # по умолчанию и та
 ./foxhole totp <id>     # текущий код TOTP (для записи типа totp)
 ./foxhole gen           # diceware-фраза (6 слов); --len N — случайная строка; см. foxhole gen -h
 ./foxhole nick          # батч никнеймов (микс стилей); --unique/--realistic/--style; см. foxhole nick -h
+./foxhole backup export <файл>   # зашифрованный бэкап контура (.foxbak, отдельный backup-пароль)
+./foxhole backup restore <файл>  # восстановить в пустой FOXHOLE_DIR (задаются новые вход/duress)
 ```
 
 **Демон с web-UI за Tor** (`cmd/foxholed`):
@@ -178,6 +180,10 @@ export FOXHOLE_DIR=~/.local/share/foxhole      # по умолчанию и та
 
 > ⚠️ Ввод **duress-пароля** (в CLI или web) необратимо уничтожает контур (crypto-erase) и
 > подменяет его пустым под тем же паролём — без подтверждения. Это и есть защита от принуждения.
+
+> ⚠️ **Бэкап** (`foxhole backup export`) + его пароль **обходят duress**: crypto-erase не достаёт
+> офлайн-копию. Фича off by default, требует явного подтверждения и отдельного backup-пароля. Храни
+> файл офлайн; onion-ключи в бэкап не входят. Подробности — [04](docs/04-crypto-design.md) §7.
 
 Структура кода: `internal/crypto` (AEAD, файловые примитивы, keystore), `internal/contour`
 (жизненный цикл контура: init / разблокировка / duress — общий для CLI и демона),
@@ -208,10 +214,11 @@ export FOXHOLE_DIR=~/.local/share/foxhole      # по умолчанию и та
 - **Ротация:** пассивное хранилище + версионирование + напоминания. Ротацию выполняет
   человек вручную; сервис не пушит секреты в целевые системы.
 - **Duress:** второй пароль = крипто-уничтожение (crypto-erase), не decoy-сейф.
+- **Бэкапы:** по умолчанию нет; опциональный opt-in экспорт `.foxbak` под отдельным паролём
+  (Вариант C) — осознанно переживает duress. См. [04](docs/04-crypto-design.md) §7.
 
 ## Открытые вопросы (требуют решения до/во время M0)
 
 - Стек: предлагается **Go** (см. [03](docs/03-architecture.md#стек)). Подтвердить.
 - E2E для XMPP: **OTRv3** на MVP vs **OMEMO** (зрелость в Go — риск). См. [05](docs/05-roadmap.md).
-- Бэкапы vs crypto-erase (конфликт целей). См. [04](docs/04-crypto-design.md#бэкапы-и-конфликт-с-crypto-erase).
 - Где хостится демон (свой VPS vs домашний сервер) — влияет на сценарий изъятия.
