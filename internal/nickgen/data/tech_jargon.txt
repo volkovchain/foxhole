@@ -1,0 +1,25 @@
+# Unix/dev-жаргон для tech-handle.
+nullptr
+segfault
+kernel
+panic
+tmux
+sudo
+grep
+daemon
+proc
+stack
+heap
+mutex
+regex
+bash
+cron
+ping
+fork
+pipe
+byte
+void
+sigkill
+overflow
+runtime
+compile

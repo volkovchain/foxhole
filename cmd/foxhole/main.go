@@ -9,6 +9,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 
 	"foxhole/internal/contour"
 	"foxhole/internal/crypto"
+	"foxhole/internal/nickgen"
 	"foxhole/internal/otp"
 	"foxhole/internal/pwgen"
 	"foxhole/internal/vault"
@@ -57,6 +59,8 @@ func main() {
 		err = cmdTOTP(os.Args[2:])
 	case "gen":
 		err = cmdGen(os.Args[2:])
+	case "nick":
+		err = cmdNick(os.Args[2:])
 	case "due":
 		err = cmdDue()
 	case "passwd":
@@ -89,6 +93,7 @@ func usage() {
   foxhole rotate <id|title>  заменить секрет (старый уходит в историю)
   foxhole totp <id|title>    показать текущий код TOTP (2FA)
   foxhole gen [флаги]        сгенерировать секрет (diceware-фраза или строка) + энтропию
+  foxhole nick [флаги]       сгенерировать никнеймы (офлайн; доступность НЕ проверяется)
   foxhole due                доступы с просроченной ротацией
   foxhole passwd             сменить пароль входа
   foxhole set-duress         сменить duress-пароль
@@ -388,6 +393,62 @@ func cmdGen(args []string) error {
 	}
 	fmt.Println(secret)
 	fmt.Fprintf(os.Stderr, "энтропия ≈ %.1f бит\n", entropy)
+	return nil
+}
+
+// cmdNick генерирует батч никнеймов офлайн (crypto/rand, встроенные лексиконы).
+// Не трогает контур. Занятость по сети НЕ проверяется — это офлайн-эвристика
+// редкости (см. пакет nickgen). Ники печатаются в stdout, метаданные — в stderr.
+func cmdNick(args []string) error {
+	fs := flag.NewFlagSet("nick", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	var (
+		count     = fs.Int("count", nickgen.DefaultCount, "число никнеймов в батче")
+		style     = fs.String("style", "", "конкретный стиль (пусто = микс всех стилей)")
+		length    = fs.Int("len", 0, "мягкий потолок длины ника (0 = без ограничения)")
+		theme     = fs.String("theme", "", "тема для compound: nature/tech/myth/city/music/food")
+		culture   = fs.String("culture", "", "культура имён: en/ru/intl (пусто = любая)")
+		unique    = fs.Bool("unique", false, "смещать к уникальным (invented + больше энтропии)")
+		realistic = fs.Bool("realistic", false, "смещать к реалистичным (name/compound)")
+	)
+	fs.Usage = func() {
+		fmt.Fprint(os.Stderr,
+			"foxhole nick — сгенерировать никнеймы (офлайн, crypto/rand)\n\n"+
+				"Разностилевой батч: имена, составные слова, слово+число, выдуманные\n"+
+				"произносимые, tech/hacker, эстетичные, gamer-leet, инициалы+слово.\n"+
+				"ВНИМАНИЕ: доступность ников на сервисах НЕ проверяется (это офлайн-\n"+
+				"эвристика редкости; сетевая проверка была бы утечкой намерений).\n\nФлаги:\n")
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+
+	level := nickgen.LevelBalanced
+	switch {
+	case *unique && *realistic:
+		return errors.New("--unique и --realistic взаимоисключающи")
+	case *unique:
+		level = nickgen.LevelUnique
+	case *realistic:
+		level = nickgen.LevelRealistic
+	}
+
+	opts := nickgen.Options{
+		Count: *count, Style: *style, Length: *length,
+		Level: level, Theme: *theme, Culture: *culture,
+	}
+	cands, err := nickgen.Generate(opts, rand.Reader)
+	if err != nil {
+		return err
+	}
+	for _, c := range cands {
+		fmt.Println(c.Nick)
+		fmt.Fprintf(os.Stderr, "  ↳ %-14s ≈%4.0f бит  %s\n", c.Style, c.EntropyBits, c.RarityHint)
+	}
 	return nil
 }
 

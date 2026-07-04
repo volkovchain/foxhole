@@ -1,0 +1,21 @@
+# Существительные-агенты/глаголы для initial+word (jd_wanderer, es-runner).
+wanderer
+runner
+forge
+builds
+static
+drifter
+maker
+seeker
+rider
+keeper
+walker
+writes
+codes
+digs
+roams
+tinker
+smith
+scout
+weaver
+climbs
