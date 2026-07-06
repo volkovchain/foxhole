@@ -22,8 +22,9 @@
     </div>
 
     {{if .ActiveAccount}}
-      <form method="get" action="/chat" class="search" role="search">
-        <input type="hidden" name="account" value="{{.ActiveAccount}}">
+      {{/* Поиск — POST, чтобы запрос не уходил в URL/историю браузера. */}}
+      <form method="post" action="/chat/search" class="search" role="search">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
         <input type="search" name="q" value="{{.Query}}" placeholder="Поиск по переписке…">
         <button type="submit">Найти</button>
         {{if .Query}}<a class="btn ghost" href="/chat">Сбросить</a>{{end}}
@@ -60,7 +61,7 @@
         {{range .Contacts}}
         <li data-contact="{{.JID}}"{{if and (eq $.Selected "peer") (eq .JID $.Peer)}} class="active"{{end}}>
           <span class="dot {{if .Online}}on{{end}}" title="{{if .Online}}онлайн{{else}}офлайн{{end}}">●</span>
-          <a href="/chat?account={{$.ActiveAccount}}&amp;peer={{.JID}}">{{if .Name}}{{.Name}}{{else}}{{.JID}}{{end}}</a>
+          <a href="/chat?c={{.Token}}">{{if .Name}}{{.Name}}{{else}}{{.JID}}{{end}}</a>
           <span class="muted small last">{{if .Status}}{{.Status}}{{else}}{{.JID}} · {{.Subscription}}{{end}}</span>
           <form method="post" action="/chat/contact/remove" class="inline">
             <input type="hidden" name="csrf" value="{{$.CSRF}}">
@@ -85,7 +86,7 @@
       <ul class="convs">
         {{range .Conversations}}
         <li data-conv="{{.Peer}}"{{if and (eq $.Selected "peer") (eq .Peer $.Peer)}} class="active"{{end}}>
-          <a href="/chat?account={{$.ActiveAccount}}&amp;peer={{.Peer}}">{{.Peer}}</a>
+          <a href="/chat?c={{.Token}}">{{.Peer}}</a>
           {{if .Unread}}<span class="tag warn">{{.Unread}}</span>{{end}}
           <span class="muted small last">{{if .LastOut}}→ {{end}}{{.LastBody}}</span>
         </li>
@@ -104,7 +105,7 @@
       <ul class="convs">
         {{range .Rooms}}
         <li data-room="{{.JID}}"{{if and (eq $.Selected "room") (eq .JID $.Room)}} class="active"{{end}}>
-          <a href="/chat?account={{$.ActiveAccount}}&amp;room={{.JID}}">{{.JID}}</a>
+          <a href="/chat?c={{.Token}}">{{.JID}}</a>
           {{if .Unread}}<span class="tag warn">{{.Unread}}</span>{{end}}
           <span class="muted small last">{{if .LastBody}}{{if .LastNick}}{{.LastNick}}: {{end}}{{.LastBody}}{{else}}нет сообщений{{end}}</span>
           <form method="post" action="/chat/room/leave" class="inline">

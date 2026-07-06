@@ -13,3 +13,11 @@
 
 # Пример: если решите управлять SSH-ключом владельца через Vault, а не через main.yml.
 # vault_admin_ssh_pubkey: "ssh-ed25519 AAAA... owner@device"
+
+# RPC-креды крипто-нод (HTTP-digest). Нужны, только если включена аутентификация RPC
+# (monero-wallet-rpc --rpc-login, bitcoind rpcauth). Пусто = RPC защищён лишь loopback+firewall.
+# ВНИМАНИЕ: пароль передаётся foxholed через флаг ExecStart — виден в `ps`/юните root'у.
+# vault_monero_rpc_user: "rpcuser"
+# vault_monero_rpc_pass: "СЛУЧАЙНАЯ_ДЛИННАЯ_СТРОКА"
+# vault_bitcoin_rpc_user: "rpcuser"
+# vault_bitcoin_rpc_pass: "СЛУЧАЙНАЯ_ДЛИННАЯ_СТРОКА"

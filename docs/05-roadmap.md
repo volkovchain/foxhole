@@ -209,6 +209,39 @@ XEP-0384 (wire-формат под libsignal) + PubSub для device-list/bundle
 **Готово, когда:** пройден чеклист hardening; нет известных утечек ключей; crypto-erase
 подтверждён на целевом носителе.
 
+## M6 — Горячие кошельки BTC/XMR — *код готов (0–4); живая проверка на testnet/stagenet — за владельцем*
+
+Цель: раздел «Кошелёк» с горячими кошельками Bitcoin и Monero внутри контура; ключи под DEK →
+под duress crypto-erase; весь сетевой трафик только через Tor. См. `prompts/08` (фича) и
+`prompts/09` (деплой нод). Финансово- и крипто-критично — отдельное ревью (дух M5).
+
+- [x] **Подсистема `internal/wallet`** — Store под DEK (BTC-сид/xpub/индексы, XMR wallet-файл+пароль),
+      вшита во ВСЕ пути контура: `openNormal`/`reincarnateDecoy`/`reincarnateEmpty`/`OpenDecoy`;
+      `wallet.dat` в `SecureDelete`-ветках duress и в decoy-раскладке. `wallet.dat` включён в `.foxbak`.
+      Покрыто тестами (`TestDuressErasesWallet` и др.).
+- [x] **BTC (нативно на Go)** — HD BIP32/39/44/**84** (bech32), деривация из xpub (watch-only),
+      **KAT на официальных векторах BIP84**; отправка через `btcsuite/txauthor` (coin-select/fee/change/
+      dust), подпись P2WPKH, **проверка подписи движком `txscript`** офлайн; суммы — `int64` сатоши.
+      Chain-бэкенд **neutrino/BIP158 поверх Tor** — EXPERIMENTAL, opt-in, дефолт offline (адреса
+      приёма работают без сети). Живой скан баланса/бродкаст на testnet — за владельцем.
+- [x] **XMR (драйвим `monero-wallet-rpc`)** — JSON-RPC клиент + HTTP-digest; open/close_wallet,
+      баланс/адрес/субадрес/история/перевод/validate_address; суммы — `uint64` piconero (без float).
+      Мок-нода в тестах (digest-хендшейк, точность >2⁵³). Ключи Monero — в процессе ноды (вне memguard).
+- [x] **Web `/wallet`** — оба кошелька: баланс, приём (адрес + inline-SVG QR), история, отправка с
+      экраном подтверждения (получатель/сумма/комиссия); no-JS, CSP/CSRF не ослаблены. Жизненный цикл:
+      chain-клиент/`close_wallet` на idle-lock/logout/duress (ключи не переживают сессию).
+- [x] **Деплой (`prompts/09`)** — роли `monero_node` (monerod + monero-wallet-rpc) и опц. `bitcoin_node`:
+      захардненные systemd-сервисы, egress **onion-only через выделенные Tor SocksPort'ы**, RPC на
+      loopback, LUKS-assert, провенанс бинарников, AppArmor; nftables owner-drop + selfcheck анти-leak.
+      `ansible-lint` (production) зелёный; фактическая проверка на живом хосте — за владельцем.
+- [ ] **Живая верификация (за владельцем):** приём/баланс/отправка на **testnet** (BTC neutrino через
+      Tor) и **stagenet** (XMR через `monerod`+`monero-wallet-rpc`); подтверждение отсутствия
+      clearnet/DNS-leak у нод (`foxhole-selfcheck`). Начинать с малых сумм после ревью.
+
+**Готово, когда:** ✅ код всех этапов (подсистема+BTC+XMR+web+деплой) под тестами (unit/KAT/httptest/
+`-race`, `ansible-lint`); ⏳ живой прогон на testnet/stagenet через Tor и проверка анти-leak — остаток
+за владельцем (нет тестовой среды с нодами в CI).
+
 ---
 
 ## Сводка рисков
@@ -222,3 +255,7 @@ XEP-0384 (wire-формат под libsignal) + PubSub для device-list/bundle
 | Tor Browser ограничивает JS | деградация live-чата | реализовано: один self-hosted `/app.js` только на `/chat`, поллинг `GET /chat/events`; без JS — `meta-refresh` (`<noscript>`) + POST-формы; критичные пути без JS; CSP-релакс точечно на `/chat*` |
 | Ложное/несработавшее duress | потеря данных или провал защиты | тест-векторы и негативные тесты в M1 |
 | Onion-адрес скомпрометирован | онлайн-брут входа | onion client-auth + backoff + стойкая фраза |
+| Горячие кошельки: изъятие разблокированного сервера = потеря денег | безвозвратная потеря средств | watch-only-hot, spend-ключ не резидентен, короткий idle-lock, ключи не переживают сессию, только Tor; ставка §5.1 повышена ([02](02-threat-model.md#51)) |
+| Ошибка деривации/подписи/единиц | потеря средств | KAT-векторы BIP84, проверка подписи движком txscript, целочисленные суммы, отдельное крипто-ревью; не катаем свою крипту (btcsuite / monero-wallet-rpc) |
+| Бэкап сида vs duress | монеты доступны в обход duress | `.foxbak` OFF by default, крупное предупреждение; сид в бэкапе — актив, хранить офлайн ([02](02-threat-model.md) §5.2) |
+| Clearnet/DNS-leak крипто-нод | деанон адресов/намерений | egress-only Tor (systemd IPAddressAllow + nftables owner-drop + onion-only флаги), selfcheck-проверка ([prompts/09]) |

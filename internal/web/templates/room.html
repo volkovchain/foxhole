@@ -3,7 +3,7 @@
   <a href="/chat" class="back">← Список</a>
   <strong class="pane-title">{{.Room}}</strong>
   {{if .RoomNick}}<span class="muted small">как {{.RoomNick}}</span>{{end}}
-  <a href="/chat?account={{.AccountID}}&amp;room={{.Room}}" class="muted small">↻ обновить</a>
+  <a href="/chat?c={{.ConvToken}}" class="muted small">↻ обновить</a>
 </div>
 
 <div class="otr otr-off">
@@ -38,7 +38,7 @@
   {{end}}
 </div>
 
-<div class="thread" id="thread" data-kind="room" data-account="{{.AccountID}}" data-room="{{.Room}}">
+<div class="thread" id="thread" data-kind="room" data-c="{{.ConvToken}}">
   {{if .HistoryLimited}}<p class="muted small center">Показаны последние сообщения.</p>{{end}}
   {{range .RoomThread}}{{template "roomMsgRow" .}}{{else}}<p class="muted thread-empty">Сообщений пока нет. Напишите первым.</p>{{end}}
 </div>

@@ -6,7 +6,9 @@
   <p class="muted">Пока нет ни одной ссылки. <a href="/links/new">Добавить первую →</a></p>
 {{else}}
 
-<form method="get" action="/links" class="search" role="search">
+{{/* Поиск/фильтр — POST, чтобы запрос и тег не попадали в URL/историю браузера. */}}
+<form method="post" action="/links/search" class="search" role="search">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
   <input type="search" name="q" value="{{.Query}}" placeholder="Поиск: название, URL, тег, заметка…" autofocus>
   {{if .Tag}}<input type="hidden" name="tag" value="{{.Tag}}">{{end}}
   <button type="submit">Искать</button>
@@ -14,9 +16,10 @@
 </form>
 
 {{if .AllTags}}
-<p class="tagbar">
-  {{range .AllTags}}<a href="/links?tag={{.}}" class="tag{{if eq . $.Tag}} active{{end}}">{{.}}</a>{{end}}
-</p>
+<form method="post" action="/links/search" class="tagbar">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  {{range .AllTags}}<button type="submit" name="tag" value="{{.}}" class="tag{{if eq . $.Tag}} active{{end}}">{{.}}</button>{{end}}
+</form>
 {{end}}
 
 {{if or .Query .Tag}}
@@ -33,7 +36,7 @@
       {{/* html/template в контексте href санитизирует опасные схемы до #ZgotmplZ; схема
            дополнительно валидируется на вводе (links.ValidURL). rel — на случай clearnet-перехода. */}}
       <td class="linkcell"><a href="{{.URL}}" target="_blank" rel="noreferrer noopener">{{.URL}}</a></td>
-      <td class="tags">{{range .Tags}}<a href="/links?tag={{.}}" class="tag">{{.}}</a> {{end}}</td>
+      <td class="tags">{{if .Tags}}<form method="post" action="/links/search" class="tagform"><input type="hidden" name="csrf" value="{{$.CSRF}}">{{range .Tags}}<button type="submit" name="tag" value="{{.}}" class="tag">{{.}}</button> {{end}}</form>{{end}}</td>
       <td class="rowactions">
         {{/* Копирование URL — прогрессивное улучшение; без JS адрес копируется из ссылки вручную. */}}
         <button type="button" class="btn ghost" data-copy-text="{{.URL}}">Копировать</button>

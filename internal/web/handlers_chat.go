@@ -1,10 +1,11 @@
 package web
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"html/template"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 
@@ -18,29 +19,35 @@ import (
 const threadHistoryLimit = 200
 
 // handleChat рендерит единый экран чата: список слева (контакты/диалоги/комнаты)
-// и, если в query задан peer или room, — открытый тред/комнату в основной панели.
-// No-JS: переключение собеседника = переход на /chat?account=&peer=|room= .
+// и, если в query задан токен диалога c=<token>, — открытый тред/комнату в основной панели.
+// JID собеседника/комнаты в URL не попадает: c — непрозрачный токен сессии (см. convToken).
+// No-JS: переключение собеседника = обычная ссылка на /chat?c=<token>.
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
-	peer := r.URL.Query().Get("peer")
-	room := r.URL.Query().Get("room")
-	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	tok := r.URL.Query().Get("c")
 	s.withSession(w, r, func(sess *contour.Session, csrf string) {
 		st := sess.Chat()
 		vd := viewData{Authed: true, CSRF: csrf, Accounts: st.ListAccounts()}
-		// s.engine читаем под s.mu (его держит withSession).
+		// s.engine и токены читаем под s.mu (его держит withSession).
 		accID, state, lastErr := s.engine.Status()
-		account := accID
-		if q := r.URL.Query().Get("account"); q != "" {
-			account = q
+
+		// Открытый диалог/комната восстанавливается из непрозрачного токена c (account+JID хранятся
+		// только на сервере — в URL их нет). Неизвестный/пустой токен ⇒ показываем только список.
+		account, peer, room := accID, "", ""
+		if ref, ok := s.resolveConvLocked(tok); ok {
+			if ref.account != "" {
+				account = ref.account
+			}
+			if ref.room {
+				room = ref.peer
+			} else {
+				peer = ref.peer
+			}
+			vd.ConvToken = tok
 		}
 
-		// Выбранную панель считаем ПЕРЕД списком: MarkRead должен лечь до чтения
-		// счётчиков непрочитанного, иначе открытый тред покажет устаревший счётчик.
-		// Поиск (q) имеет приоритет в основной панели: не трогаем тред/MarkRead.
+		// MarkRead открытой панели должен лечь ДО пересчёта непрочитанного в списке (fillSidebar),
+		// иначе открытый тред показал бы устаревший счётчик.
 		switch {
-		case query != "":
-			vd.Selected, vd.Query, vd.AccountID = "search", query, account
-			vd.Results, vd.ResultsLimited = buildSearchResults(st.Search(account, query), query)
 		case peer != "":
 			vd.Selected, vd.Peer, vd.AccountID = "peer", peer, account
 			vd.Thread, vd.HistoryLimited = tailMessages(st.Thread(account, peer))
@@ -57,18 +64,69 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			vd.Subject = s.engine.RoomSubject(account, room)
 		}
 
-		if state == chat.Connected {
-			vd.ActiveAccount = accID
-			vd.ConnStatus = state.String()
-			vd.Conversations = st.Conversations(accID)
-			vd.Contacts = s.engine.Contacts(accID)
-			vd.Pending = s.engine.PendingRequests(accID)
-			vd.Rooms = st.RoomConversations(accID)
-		} else if lastErr != nil {
-			vd.Error = "соединение: " + lastErr.Error()
-		}
+		s.fillSidebar(&vd, st, accID, state, lastErr)
 		s.html(w, "chat", vd)
 	})
+}
+
+// handleChatSearch — поиск по истории чата. POST (а не GET), чтобы поисковый запрос не попадал в
+// URL/историю браузера (как и генератор паролей). Рендерит тот же экран чата с результатами в
+// основной панели.
+func (s *Server) handleChatSearch(w http.ResponseWriter, r *http.Request) {
+	query := strings.TrimSpace(r.PostFormValue("q"))
+	s.withSession(w, r, func(sess *contour.Session, csrf string) {
+		st := sess.Chat()
+		vd := viewData{Authed: true, CSRF: csrf, Accounts: st.ListAccounts()}
+		accID, state, lastErr := s.engine.Status()
+		if query != "" {
+			vd.Selected, vd.Query, vd.AccountID = "search", query, accID
+			vd.Results, vd.ResultsLimited = s.buildSearchResults(st.Search(accID, query), query)
+		}
+		s.fillSidebar(&vd, st, accID, state, lastErr)
+		s.html(w, "chat", vd)
+	})
+}
+
+// fillSidebar заполняет список чата слева (контакты/диалоги/комнаты). Каждой строке проставляется
+// непрозрачный токен диалога/комнаты, чтобы ссылки вели на /chat?c=<token> без JID в URL.
+// Требует удержания s.mu (convTokenLocked + чтение engine).
+func (s *Server) fillSidebar(vd *viewData, st *chat.Store, accID string, state chat.ConnState, lastErr error) {
+	if state == chat.Connected {
+		vd.ActiveAccount = accID
+		vd.ConnStatus = state.String()
+		vd.Conversations = s.convRows(accID, st.Conversations(accID))
+		vd.Contacts = s.contactRows(accID, s.engine.Contacts(accID))
+		vd.Pending = s.engine.PendingRequests(accID)
+		vd.Rooms = s.roomRows(accID, st.RoomConversations(accID))
+	} else if lastErr != nil {
+		vd.Error = "соединение: " + lastErr.Error()
+	}
+}
+
+// convRows/contactRows/roomRows оборачивают доменные строки списка в web-строки с непрозрачным
+// токеном диалога/комнаты (для ссылки /chat?c=<token>). Вызываются под s.mu (convTokenLocked).
+func (s *Server) convRows(account string, cs []chat.Conversation) []convRow {
+	out := make([]convRow, 0, len(cs))
+	for _, c := range cs {
+		out = append(out, convRow{Conversation: c, Token: s.convTokenLocked(convRef{account: account, peer: c.Peer})})
+	}
+	return out
+}
+
+func (s *Server) contactRows(account string, cs []chat.Contact) []contactRow {
+	out := make([]contactRow, 0, len(cs))
+	for _, c := range cs {
+		out = append(out, contactRow{Contact: c, Token: s.convTokenLocked(convRef{account: account, peer: c.JID})})
+	}
+	return out
+}
+
+func (s *Server) roomRows(account string, rs []chat.RoomConversation) []roomRow {
+	out := make([]roomRow, 0, len(rs))
+	for _, rc := range rs {
+		out = append(out, roomRow{RoomConversation: rc, Token: s.convTokenLocked(convRef{account: account, peer: rc.JID, room: true})})
+	}
+	return out
 }
 
 // tailMessages возвращает хвост из не более threadHistoryLimit сообщений и признак,
@@ -89,8 +147,9 @@ const (
 )
 
 // buildSearchResults превращает найденные сообщения в строки для шаблона (ссылка на тред/комнату
-// + безопасный подсвеченный сниппет) и подрезает их до searchResultLimit.
-func buildSearchResults(msgs []chat.Message, query string) ([]searchResult, bool) {
+// по непрозрачному токену + безопасный подсвеченный сниппет) и подрезает их до searchResultLimit.
+// Вызывается под s.mu (convTokenLocked).
+func (s *Server) buildSearchResults(msgs []chat.Message, query string) ([]searchResult, bool) {
 	limited := false
 	if len(msgs) > searchResultLimit {
 		msgs = msgs[:searchResultLimit]
@@ -98,13 +157,10 @@ func buildSearchResults(msgs []chat.Message, query string) ([]searchResult, bool
 	}
 	out := make([]searchResult, 0, len(msgs))
 	for _, m := range msgs {
-		u := threadURL(m.Account, m.Peer)
-		if m.Room {
-			u = roomURL(m.Account, m.Peer)
-		}
 		out = append(out, searchResult{
 			Room: m.Room, Peer: m.Peer, Nick: m.Nick, Out: m.Out, Time: m.Time,
-			URL: u, Snippet: highlightSnippet(m.Body, query),
+			URL:     "/chat?c=" + s.convTokenLocked(convRef{account: m.Account, peer: m.Peer, room: m.Room}),
+			Snippet: highlightSnippet(m.Body, query),
 		})
 	}
 	return out, limited
@@ -198,14 +254,14 @@ type presenceItem struct {
 // handleChatEvents — пассивный live-эндпоинт (см. requireAuthPassive: НЕ продлевает idle-lock).
 // Возвращает новые сообщения открытого треда/комнаты после курсора after и сводки для сайдбара.
 func (s *Server) handleChatEvents(w http.ResponseWriter, r *http.Request) {
-	account := r.URL.Query().Get("account")
-	peer := r.URL.Query().Get("peer")
-	room := r.URL.Query().Get("room")
+	tok := r.URL.Query().Get("c")
 	after := r.URL.Query().Get("after")
 	s.withSessionJSON(w, r, func(sess *contour.Session) {
-		target, isRoom := peer, false
-		if room != "" {
-			target, isRoom = room, true
+		// Открытый тред/комната — из непрозрачного токена (JID не в URL поллинга).
+		var account, target string
+		var isRoom bool
+		if ref, ok := s.resolveConvLocked(tok); ok {
+			account, target, isRoom = ref.account, ref.peer, ref.room
 		}
 		writeJSON(w, s.buildChatEvents(sess.Chat(), account, target, isRoom, after))
 	})
@@ -270,11 +326,13 @@ func writeJSONStatus(w http.ResponseWriter, code int, v any) {
 // handleChatThreadRedirect / handleChatRoomRedirect сохраняют старые закладки
 // (/chat/thread, /chat/room) — теперь это part единого экрана /chat?…
 func (s *Server) handleChatThreadRedirect(w http.ResponseWriter, r *http.Request) {
-	redirect(w, r, threadURL(r.URL.Query().Get("account"), r.URL.Query().Get("peer")))
+	// Старая закладка могла нести JID в query; редиректим (303) на токенизированный /chat?c=…,
+	// так что «сырой» URL не остаётся текущим адресом страницы.
+	redirect(w, r, s.threadURL(r.URL.Query().Get("account"), r.URL.Query().Get("peer")))
 }
 
 func (s *Server) handleChatRoomRedirect(w http.ResponseWriter, r *http.Request) {
-	redirect(w, r, roomURL(r.URL.Query().Get("account"), r.URL.Query().Get("room")))
+	redirect(w, r, s.roomURL(r.URL.Query().Get("account"), r.URL.Query().Get("room")))
 }
 
 func (s *Server) handleChatAddAccount(w http.ResponseWriter, r *http.Request) {
@@ -366,7 +424,7 @@ func (s *Server) handleChatSMPStart(w http.ResponseWriter, r *http.Request) {
 			_ = eng.StartSMP(account, peer, question, secret)
 		}
 	}
-	redirect(w, r, threadURL(account, peer))
+	redirect(w, r, s.threadURL(account, peer))
 }
 
 func (s *Server) handleChatSMPAnswer(w http.ResponseWriter, r *http.Request) {
@@ -378,7 +436,7 @@ func (s *Server) handleChatSMPAnswer(w http.ResponseWriter, r *http.Request) {
 			_ = eng.ProvideSMPSecret(account, peer, secret)
 		}
 	}
-	redirect(w, r, threadURL(account, peer))
+	redirect(w, r, s.threadURL(account, peer))
 }
 
 func (s *Server) handleChatSMPAbort(w http.ResponseWriter, r *http.Request) {
@@ -387,7 +445,7 @@ func (s *Server) handleChatSMPAbort(w http.ResponseWriter, r *http.Request) {
 	if eng := s.currentEngine(); eng != nil {
 		_ = eng.AbortSMP(account, peer)
 	}
-	redirect(w, r, threadURL(account, peer))
+	redirect(w, r, s.threadURL(account, peer))
 }
 
 func (s *Server) handleChatOTRStart(w http.ResponseWriter, r *http.Request) {
@@ -396,7 +454,7 @@ func (s *Server) handleChatOTRStart(w http.ResponseWriter, r *http.Request) {
 	if eng := s.currentEngine(); eng != nil {
 		_ = eng.StartSecure(account, peer) // ошибка/состояние отразятся на странице треда
 	}
-	redirect(w, r, threadURL(account, peer))
+	redirect(w, r, s.threadURL(account, peer))
 }
 
 func (s *Server) handleChatOTREnd(w http.ResponseWriter, r *http.Request) {
@@ -405,7 +463,7 @@ func (s *Server) handleChatOTREnd(w http.ResponseWriter, r *http.Request) {
 	if eng := s.currentEngine(); eng != nil {
 		_ = eng.EndSecure(account, peer)
 	}
-	redirect(w, r, threadURL(account, peer))
+	redirect(w, r, s.threadURL(account, peer))
 }
 
 func (s *Server) handleChatSend(w http.ResponseWriter, r *http.Request) {
@@ -429,7 +487,7 @@ func (s *Server) handleChatSend(w http.ResponseWriter, r *http.Request) {
 		s.respondChatSend(w, r, account, peer, false, sendErr)
 		return
 	}
-	redirect(w, r, threadURL(account, peer))
+	redirect(w, r, s.threadURL(account, peer))
 }
 
 // respondChatSend отвечает fetch-клиенту (JS-режим) на отправку. При ошибке — JSON с текстом;
@@ -454,7 +512,7 @@ func (s *Server) handleChatStart(w http.ResponseWriter, r *http.Request) {
 		redirect(w, r, "/chat")
 		return
 	}
-	redirect(w, r, threadURL(account, peer))
+	redirect(w, r, s.threadURL(account, peer))
 }
 
 // --- групповые чаты (MUC) ---
@@ -465,7 +523,7 @@ func (s *Server) handleChatRoomJoin(w http.ResponseWriter, r *http.Request) {
 	nick := strings.TrimSpace(r.PostFormValue("nick"))
 	if eng := s.currentEngine(); eng != nil && room != "" {
 		if err := eng.JoinRoom(account, room, nick); err == nil {
-			redirect(w, r, roomURL(account, room))
+			redirect(w, r, s.roomURL(account, room))
 			return
 		}
 		// ошибка захода (напр. занятый ник) — вернёмся на /chat, статус осядет там
@@ -500,7 +558,7 @@ func (s *Server) handleChatRoomSend(w http.ResponseWriter, r *http.Request) {
 		s.respondChatSend(w, r, account, room, true, sendErr)
 		return
 	}
-	redirect(w, r, roomURL(account, room))
+	redirect(w, r, s.roomURL(account, room))
 }
 
 func (s *Server) handleChatRoomSubject(w http.ResponseWriter, r *http.Request) {
@@ -511,13 +569,84 @@ func (s *Server) handleChatRoomSubject(w http.ResponseWriter, r *http.Request) {
 			_ = eng.SetRoomSubject(account, room, subj)
 		}
 	}
-	redirect(w, r, roomURL(account, room))
+	redirect(w, r, s.roomURL(account, room))
 }
 
-func threadURL(account, peer string) string {
-	return "/chat?" + url.Values{"account": {account}, "peer": {peer}}.Encode()
+// --- непрозрачные токены диалогов/комнат (JID не в URL) ---
+
+// convRef — на что указывает токен диалога: учётка (уже непрозрачный ID) + bare JID собеседника
+// или комнаты. Сам JID держим только на сервере; в URL идёт лишь случайный токен.
+type convRef struct {
+	account string // ID учётки
+	peer    string // bare JID собеседника (1:1) или комнаты (MUC)
+	room    bool   // true ⇒ peer — это JID комнаты
 }
 
-func roomURL(account, room string) string {
-	return "/chat?" + url.Values{"account": {account}, "room": {room}}.Encode()
+func convKey(r convRef) string {
+	kind := "p"
+	if r.room {
+		kind = "r"
+	}
+	return kind + "|" + r.account + "|" + strings.ToLower(r.peer)
+}
+
+// convTokenLocked возвращает стабильный в пределах сессии непрозрачный токен для диалога/комнаты,
+// создавая его при первом обращении. Требует удержания s.mu (вызывается из хендлеров под withSession).
+func (s *Server) convTokenLocked(r convRef) string {
+	if r.peer == "" {
+		return ""
+	}
+	if s.convTok == nil {
+		s.convTok = map[string]convRef{}
+	}
+	if s.convByKey == nil {
+		s.convByKey = map[string]string{}
+	}
+	k := convKey(r)
+	if tok, ok := s.convByKey[k]; ok {
+		return tok
+	}
+	b := make([]byte, 12)
+	if _, err := rand.Read(b); err != nil {
+		panic("crypto/rand failed: " + err.Error())
+	}
+	tok := hex.EncodeToString(b)
+	s.convTok[tok] = r
+	s.convByKey[k] = tok
+	return tok
+}
+
+// resolveConvLocked отображает токен обратно в диалог/комнату. Требует удержания s.mu.
+func (s *Server) resolveConvLocked(tok string) (convRef, bool) {
+	if tok == "" || s.convTok == nil {
+		return convRef{}, false
+	}
+	r, ok := s.convTok[tok]
+	return r, ok
+}
+
+// convToken/resolveConv — варианты с самостоятельным захватом s.mu, для хендлеров, которые
+// работают через currentEngine и НЕ держат s.mu (например, построение Location после POST).
+func (s *Server) convToken(r convRef) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.convTokenLocked(r)
+}
+
+// threadURL/roomURL строят навигационный URL диалога/комнаты по непрозрачному токену. JID в URL
+// не попадает (история браузера, адресная строка, логи). Пустой собеседник ⇒ просто /chat.
+func (s *Server) threadURL(account, peer string) string {
+	tok := s.convToken(convRef{account: account, peer: peer})
+	if tok == "" {
+		return "/chat"
+	}
+	return "/chat?c=" + tok
+}
+
+func (s *Server) roomURL(account, room string) string {
+	tok := s.convToken(convRef{account: account, peer: room, room: true})
+	if tok == "" {
+		return "/chat"
+	}
+	return "/chat?c=" + tok
 }

@@ -14,7 +14,7 @@ Type=simple
 User={{ foxhole_user }}
 Group={{ foxhole_group }}
 Environment=FOXHOLE_DIR={{ foxhole_data_dir }}
-ExecStart={{ foxhole_bin_path }} -addr {{ foxhole_listen_host }}:{{ foxhole_listen_port }} -idle {{ foxhole_idle }} -rotation-lead {{ foxhole_rotation_lead }}{% if foxhole_transport == 'xmpp' %} -transport xmpp -tor-socks {{ tor_socks_host }}:{{ tor_socks_port }}{% endif %}{% if foxhole_rotation_notify_xmpp %} -rotation-notify-xmpp{% endif %}
+ExecStart={{ foxhole_bin_path }} -addr {{ foxhole_listen_host }}:{{ foxhole_listen_port }} -idle {{ foxhole_idle }} -rotation-lead {{ foxhole_rotation_lead }}{% if foxhole_transport == 'xmpp' %} -transport xmpp -tor-socks {{ tor_socks_host }}:{{ tor_socks_port }}{% endif %}{% if foxhole_rotation_notify_xmpp %} -rotation-notify-xmpp{% endif %}{% if deploy_monero_node %} -monero-rpc {{ monero_rpc_host }}:{{ monero_wallet_rpc_port }}{% if monero_rpc_user | length > 0 %} -monero-rpc-user {{ monero_rpc_user }} -monero-rpc-pass {{ monero_rpc_pass }}{% endif %}{% endif %}
 
 Restart=on-failure
 RestartSec=2

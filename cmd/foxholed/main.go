@@ -27,6 +27,7 @@ import (
 	"foxhole/internal/chat"
 	"foxhole/internal/chat/xmpp"
 	"foxhole/internal/contour"
+	"foxhole/internal/wallet/btc"
 	"foxhole/internal/web"
 )
 
@@ -39,6 +40,12 @@ func main() {
 	xmppCACert := flag.String("xmpp-cacert", "", "путь к PEM CA-сертификату для доверия XMPP-серверу (pinning самоподписанного/onion-сертификата; для -transport=xmpp)")
 	rotationLead := flag.Duration("rotation-lead", 7*24*time.Hour, "за сколько предупреждать о скоро-просроченной ротации")
 	rotationNotify := flag.Bool("rotation-notify-xmpp", false, "дублировать напоминания о ротации по XMPP на свой JID (плейнтекст, в обход OTR; по умолчанию только локально в чат)")
+	walletBackend := flag.String("wallet-btc-backend", "offline", "BTC chain-бэкенд: offline (адреса приёма, без сети) | neutrino (EXPERIMENTAL: BIP158 поверх Tor)")
+	walletPeers := flag.String("wallet-btc-peers", "", "пиры neutrino через запятую (host:port, желательно .onion) — обязательны для neutrino")
+	walletBirth := flag.Int("wallet-btc-birth", 0, "высота начала сканирования neutrino (0 = с генезиса)")
+	moneroRPC := flag.String("monero-rpc", "", "адрес monero-wallet-rpc (loopback host:port); пусто = XMR-кошелёк выключен")
+	moneroRPCUser := flag.String("monero-rpc-user", "", "логин HTTP-digest для monero-wallet-rpc (--rpc-login)")
+	moneroRPCPass := flag.String("monero-rpc-pass", "", "пароль HTTP-digest для monero-wallet-rpc (--rpc-login)")
 	flag.Parse()
 
 	if !isLoopback(*addr) {
@@ -65,6 +72,31 @@ func main() {
 		log.Fatalf("неизвестный -transport %q (ожидается loopback|xmpp)", *transport)
 	}
 
+	// BTC chain-бэкенд кошелька. offline (дефолт) — только деривация адресов приёма, без сети.
+	// neutrino — EXPERIMENTAL, только через Tor и с явными пирами (см. internal/wallet/btc/neutrino.go).
+	var walletFactory web.WalletChainFactory
+	switch *walletBackend {
+	case "offline", "":
+		walletFactory = nil // offline по умолчанию
+	case "neutrino":
+		peers := splitCSV(*walletPeers)
+		if len(peers) == 0 {
+			log.Fatalf("-wallet-btc-backend neutrino требует -wallet-btc-peers (DNS-сидинг отключён ради приватности)")
+		}
+		socks, birth, wdir := *torSocks, int32(*walletBirth), *dir
+		walletFactory = func(net btc.Network) (btc.Chain, error) {
+			return btc.NewNeutrino(btc.NeutrinoConfig{
+				DataDir:      filepath.Join(wdir, "wallet-btc-"+string(net)),
+				Network:      net,
+				TorSOCKS:     socks,
+				ConnectPeers: peers,
+				BirthHeight:  birth,
+			})
+		}
+	default:
+		log.Fatalf("неизвестный -wallet-btc-backend %q (ожидается offline|neutrino)", *walletBackend)
+	}
+
 	memguard.CatchInterrupt()
 	defer memguard.Purge()
 
@@ -72,6 +104,10 @@ func main() {
 	srv := web.NewServer(web.Config{
 		Contour: c, IdleTimeout: *idle, ChatTransport: chatFactory, EnableOTR: enableOTR,
 		RotationLead: *rotationLead, RotationNotifyXMPP: *rotationNotify,
+		WalletChainFactory: walletFactory,
+		MoneroRPCAddr:      *moneroRPC,
+		MoneroRPCUser:      *moneroRPCUser,
+		MoneroRPCPass:      *moneroRPCPass,
 	})
 
 	httpSrv := &http.Server{
@@ -142,6 +178,17 @@ func defaultDir() string {
 	}
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".local", "share", "foxhole")
+}
+
+// splitCSV разбивает строку по запятым, отбрасывая пустые/пробельные элементы.
+func splitCSV(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // isLoopback проверяет, что host в addr — это loopback (127.0.0.0/8, ::1) или localhost.

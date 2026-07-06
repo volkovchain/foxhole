@@ -75,6 +75,46 @@ unattended_upgrades_enabled: true
 unattended_upgrades_auto_reboot: false   # одиночный always-on сервис — ребут вручную/в окно
 unattended_upgrades_reboot_time: "03:30"
 
+# ---- Крипто-ноды кошелька (prompts/08, 09) — по умолчанию ВЫКЛ ---------------
+# Ноды поднимаются как ОТДЕЛЬНЫЕ захардненные systemd-сервисы на loopback; весь их egress наружу
+# идёт ТОЛЬКО через Tor (onion-only). foxholed общается с ними по loopback-RPC (НЕ через Tor).
+deploy_monero_node: false
+# BTC-бэкенд по умолчанию — neutrino (foxholed сам ходит к пирам через Tor SOCKS), отдельный
+# bitcoind-узел НЕ нужен. Роль bitcoin_node — только для продвинутого пути «свой полный узел».
+deploy_bitcoin_node: false
+
+# Monero
+monero_user: monero
+monero_group: monero
+monero_data_dir: /var/lib/monero            # блокчейн (full ~сотни ГБ; pruned меньше) — на LUKS
+monero_network: stagenet                     # stagenet (старт) | mainnet | testnet — ДОЛЖЕН совпадать с сетью кошелька
+monero_rpc_host: 127.0.0.1
+monerod_rpc_port: 18081                      # RPC monerod (loopback, только для wallet-rpc)
+monero_wallet_rpc_port: 18083               # monero-wallet-rpc → foxholed -monero-rpc
+monero_socks_port: 9051                      # выделенный Tor SocksPort (stream isolation)
+monero_pruned: true                          # pruned-нода (меньше диска); false = full
+# Onion-пиры monerod (exclusive/priority) — задать реальные .onion:port. Пусто = только DNS-сиды
+# (нежелательно для приватности; выставьте явные onion-ноды). См. официальный getmonero Tor-гайд.
+monero_onion_peers: []
+
+# Bitcoin (опционально; свой полный узел вместо neutrino)
+bitcoin_user: bitcoin
+bitcoin_group: bitcoin
+bitcoin_data_dir: /var/lib/bitcoin
+bitcoin_rpc_host: 127.0.0.1
+bitcoin_rpc_port: 8332
+bitcoin_socks_port: 9052                      # выделенный Tor SocksPort (stream isolation)
+bitcoin_network: main                         # main | test | signet
+# Onion-пиры bitcoind (addnode). См. официальный doc/tor.md Bitcoin Core.
+bitcoin_onion_peers: []
+
+# RPC-креды нод берутся из Vault (см. vault.yml.example): vault_monero_rpc_user/pass,
+# vault_bitcoin_rpc_user/pass. Пусто = RPC без аутентификации (защита только loopback+firewall).
+monero_rpc_user: "{{ vault_monero_rpc_user | default('') }}"
+monero_rpc_pass: "{{ vault_monero_rpc_pass | default('') }}"
+bitcoin_rpc_user: "{{ vault_bitcoin_rpc_user | default('') }}"
+bitcoin_rpc_pass: "{{ vault_bitcoin_rpc_pass | default('') }}"
+
 # ---- Прочие toggles ---------------------------------------------------------
 disable_ipv6: false                      # если IPv6 не нужен — true (меньше поверхности)
 harden_tmp: true                         # /tmp,/dev/shm → noexec,nosuid,nodev

@@ -1,0 +1,31 @@
+# {{ ansible_managed }}
+# AppArmor-профиль bitcoind — defense-in-depth поверх systemd-песочницы.
+# Сначала complain, после проверки `journalctl -k | grep bitcoind` на DENIED — enforce.
+#include <tunables/global>
+
+profile bitcoind {{ bitcoind_bin_path }} flags=(attach_disconnected,mediate_deleted) {
+  #include <abstractions/base>
+  #include <abstractions/nameservice>
+
+  network inet stream,
+  network inet6 stream,
+  network unix stream,
+
+  {{ bitcoind_bin_path }} mr,
+
+  {{ bitcoin_data_dir }}/ rw,
+  {{ bitcoin_data_dir }}/** rwk,
+
+  /etc/ssl/certs/ r,
+  /etc/ssl/certs/** r,
+  @{PROC}/sys/kernel/random/uuid r,
+  owner @{PROC}/@{pid}/maps r,
+  owner @{PROC}/@{pid}/cmdline r,
+  owner @{PROC}/@{pid}/stat r,
+
+  deny /etc/shadow r,
+  deny /etc/gshadow r,
+  deny ptrace,
+  deny mount,
+  deny /root/** rwklx,
+}

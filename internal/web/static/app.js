@@ -151,9 +151,8 @@
   if (!account) return; // учётка не подключена — обновлять нечего
 
   var thread = document.getElementById("thread");
-  var kind = thread ? thread.getAttribute("data-kind") : "";
-  var peer = thread ? thread.getAttribute("data-peer") || "" : "";
-  var room = thread ? thread.getAttribute("data-room") || "" : "";
+  // Открытый диалог/комната адресуется непрозрачным токеном (data-c) — JID в URL поллинга не идёт.
+  var convTok = thread ? thread.getAttribute("data-c") || "" : "";
 
   // known — ID уже показанных сообщений (дедуп при перекрытии); lastId — курсор для запросов.
   var known = new Set();
@@ -242,9 +241,7 @@
 
   function eventsURL() {
     var p = new URLSearchParams();
-    p.set("account", account);
-    if (kind === "room") p.set("room", room);
-    else if (peer) p.set("peer", peer);
+    if (convTok) p.set("c", convTok); // токен диалога/комнаты; пусто ⇒ сервер отдаёт только сводку сайдбара
     if (lastId) p.set("after", lastId);
     return "/chat/events?" + p.toString();
   }

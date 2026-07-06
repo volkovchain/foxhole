@@ -19,6 +19,14 @@ func FuzzParseKeystore(f *testing.F) {
 		f.Fatal(err)
 	}
 	f.Add(valid)
+	// v2-keystore (decoy) — валидный вход другого формата, тоже не должен ронять парсер.
+	pathD := filepath.Join(f.TempDir(), "ksd.bin")
+	if _, _, _, err := CreateWithDecoy(pathD, []byte("login"), []byte("duress"), testParams); err != nil {
+		f.Fatal(err)
+	}
+	if validD, err := os.ReadFile(pathD); err == nil {
+		f.Add(validD)
+	}
 	f.Add([]byte(nil))
 	f.Add([]byte(magic))
 	f.Add(make([]byte, fileLen))   // нули правильной длины

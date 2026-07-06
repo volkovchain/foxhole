@@ -106,11 +106,20 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 
 // --- сейф ---
 
+// handleList — полный список сейфа (GET, без фильтра: поисковый запрос и тег в URL не держим).
 func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
+	s.renderVaultList(w, r, "", "")
+}
+
+// handleListSearch — поиск/фильтр сейфа. POST, а не GET: запрос и тег не уходят в URL/историю
+// браузера (как у генератора паролей). Тег-фильтр тоже приходит как POST (кнопки-теги в списке).
+func (s *Server) handleListSearch(w http.ResponseWriter, r *http.Request) {
+	s.renderVaultList(w, r, strings.TrimSpace(r.PostFormValue("q")), strings.TrimSpace(r.PostFormValue("tag")))
+}
+
+func (s *Server) renderVaultList(w http.ResponseWriter, r *http.Request, query, tag string) {
 	s.withSession(w, r, func(sess *contour.Session, csrf string) {
 		now := s.now()
-		query := strings.TrimSpace(r.URL.Query().Get("q"))
-		tag := strings.TrimSpace(r.URL.Query().Get("tag"))
 		var rows []recordRow
 		for _, rec := range sess.Vault().Filter(query, tag) {
 			rows = append(rows, s.row(rec, now))
@@ -286,6 +295,10 @@ func (s *Server) settingsData(sess *contour.Session, csrf string) viewData {
 		vd.ActiveAccount = accID
 		vd.ConnStatus = state.String()
 	}
+	// Управление decoy показываем только в обычной сессии: в duress-сессии секция скрыта, чтобы
+	// не выдать принуждающему существование подставного механизма.
+	vd.IsDuress = sess.IsDuress()
+	vd.DecoyEnabled = !sess.IsDuress() && sess.HasDecoy()
 	return vd
 }
 

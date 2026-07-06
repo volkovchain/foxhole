@@ -1,0 +1,75 @@
+# {{ ansible_managed }}
+# monerod — узел Monero. Egress НАРУЖУ только через Tor (onion-only); RPC — только loopback.
+# Песочница по образцу foxholed.service; IPAddressAllow=localhost на уровне сокетов гарантирует,
+# что процесс физически не может открыть прямое clearnet-соединение (только Tor SOCKS на 127.0.0.1).
+#
+# ВНИМАНИЕ (анти-DNS-leak): точный набор флагов сверяйте с ОФИЦИАЛЬНЫМ getmonero Tor-гайдом под
+# вашу версию monerod. Без явных onion-пиров (monero_onion_peers) monerod может обращаться к
+# DNS-сидам — задайте реальные .onion-ноды. Не угадывать флаги вслепую.
+[Unit]
+Description=Monero daemon (monerod) egress-only via Tor
+After=network-online.target tor@default.service
+Wants=network-online.target tor@default.service
+
+[Service]
+Type=simple
+User={{ monero_user }}
+Group={{ monero_group }}
+ExecStart={{ monerod_bin_path }} --non-interactive --data-dir {{ monero_data_dir }} \
+{% if monero_network != 'mainnet' %}
+    --{{ monero_network }} \
+{% endif %}
+{% if monero_pruned %}
+    --prune-blockchain \
+{% endif %}
+    --rpc-bind-ip {{ monero_rpc_host }} --rpc-bind-port {{ monerod_rpc_port }} \
+    --p2p-bind-ip 127.0.0.1 --no-igd --hide-my-port \
+    --proxy {{ tor_socks_host }}:{{ monero_socks_port }} \
+    --tx-proxy tor,{{ tor_socks_host }}:{{ monero_socks_port }},16 \
+    --disable-dns-checkpoints \
+{% for peer in monero_onion_peers %}
+    --add-priority-node {{ peer }} \
+{% endfor %}
+    --log-level 0
+
+Restart=on-failure
+RestartSec=5
+
+# --- Песочница (defense-in-depth) ---
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths={{ monero_data_dir }}
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateMounts=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+{% if monero_mdwe %}
+MemoryDenyWriteExecute=yes
+{% endif %}
+RemoveIPC=yes
+UMask=0077
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @mount @swap @reboot @raw-io @obsolete @debug @module @clock @cpu-emulation
+LimitCORE=0
+
+# --- Сеть: только loopback. Наружу — исключительно через Tor SOCKS на 127.0.0.1. ---
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressAllow=localhost
+IPAddressDeny=any
+
+[Install]
+WantedBy=multi-user.target

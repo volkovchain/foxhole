@@ -1,0 +1,16 @@
+---
+# Пути бинарников на сервере.
+monerod_bin_path: /usr/local/bin/monerod
+monero_wallet_rpc_bin_path: /usr/local/bin/monero-wallet-rpc
+# Каталог wallet-файлов monero-wallet-rpc (внутри data-dir, на LUKS-томе).
+monero_wallet_dir: "{{ monero_data_dir }}/wallets"
+
+# AppArmor-профили нод (defense-in-depth поверх systemd-песочницы).
+monero_apparmor_manage: true
+monero_apparmor_enforce: false   # сначала complain; после проверки логов на DENIED — true
+# MemoryDenyWriteExecute: monerod/wallet-rpc без JIT совместимы; выключить лишь при доказанной несовместимости.
+monero_mdwe: true
+
+# Провенанс: бинарники monerod/monero-wallet-rpc собираются/скачиваются и проверяются ВНЕ сервера
+# (GPG binaryfate + hashes), кладутся в roles/monero_node/files/ вместе с monero.sha256.
+# Роль лишь сверяет sha256 при доставке (как foxholed.sha256).

@@ -2,7 +2,7 @@
 <div class="pane-head">
   <a href="/chat" class="back">← Список</a>
   <strong class="pane-title">{{.Peer}}</strong>
-  <a href="/chat?account={{.AccountID}}&amp;peer={{.Peer}}" class="muted small">↻ обновить</a>
+  <a href="/chat?c={{.ConvToken}}" class="muted small">↻ обновить</a>
 </div>
 
 {{if .Security.Supported}}
@@ -65,7 +65,7 @@
   <p class="muted small otr">E2E-шифрование недоступно (учётка не подключена либо демо-loopback).</p>
 {{end}}
 
-<div class="thread" id="thread" data-kind="peer" data-account="{{.AccountID}}" data-peer="{{.Peer}}">
+<div class="thread" id="thread" data-kind="peer" data-c="{{.ConvToken}}">
   {{if .HistoryLimited}}<p class="muted small center">Показаны последние сообщения.</p>{{end}}
   {{range .Thread}}{{template "msgRow" .}}{{else}}<p class="muted thread-empty">Сообщений пока нет. Напишите первым.</p>{{end}}
 </div>

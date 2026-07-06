@@ -10,10 +10,18 @@ import (
 
 // --- раздел «Ссылки» ---
 
+// handleLinksList — полный список ссылок (GET, без фильтра: запрос/тег в URL не держим).
 func (s *Server) handleLinksList(w http.ResponseWriter, r *http.Request) {
+	s.renderLinksList(w, r, "", "")
+}
+
+// handleLinksSearch — поиск/фильтр ссылок. POST, а не GET: запрос и тег не уходят в URL/историю.
+func (s *Server) handleLinksSearch(w http.ResponseWriter, r *http.Request) {
+	s.renderLinksList(w, r, strings.TrimSpace(r.PostFormValue("q")), strings.TrimSpace(r.PostFormValue("tag")))
+}
+
+func (s *Server) renderLinksList(w http.ResponseWriter, r *http.Request, query, tag string) {
 	s.withSession(w, r, func(sess *contour.Session, csrf string) {
-		query := strings.TrimSpace(r.URL.Query().Get("q"))
-		tag := strings.TrimSpace(r.URL.Query().Get("tag"))
 		s.html(w, "links", viewData{
 			Authed: true, CSRF: csrf,
 			Links: sess.Links().Filter(query, tag),

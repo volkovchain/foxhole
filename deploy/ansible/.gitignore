@@ -20,5 +20,10 @@ hs_ed25519_secret_key
 # Доставляемый бинарь (это артефакт сборки, не исходник; кладёт build-foxholed.sh)
 roles/foxholed/files/foxholed
 
+# Бинарники крипто-нод (скачиваются и проверяются вне репо; .sha256 коммитим).
+roles/monero_node/files/monerod
+roles/monero_node/files/monero-wallet-rpc
+roles/bitcoin_node/files/bitcoind
+
 # Python venv для ansible-lint (если создаётся локально)
 .venv/

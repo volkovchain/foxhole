@@ -63,4 +63,24 @@
     <button type="submit">Сменить</button>
   </form>
 </section>
+
+{{if not .IsDuress}}
+<section class="card narrow">
+  <h2>Подставной контур (decoy)</h2>
+  {{if .DecoyEnabled}}
+  <p class="muted small">Под duress откроется правдоподобный подставной сейф вместо пустоты.
+  Держите его «живым».</p>
+  <p><a href="/decoy">Управление подставным сейфом →</a></p>
+  {{else}}
+  <p class="muted small">Сейчас под duress открывается пустой контур. Включите decoy, чтобы
+  показывать правдоподобный подставной сейф. Потребуется ваш duress-пароль (это не вход —
+  реальные данные не трогаются).</p>
+  <form method="post" action="/decoy/enable" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Duress-пароль<input type="password" name="duress" required autocomplete="off"></label>
+    <button type="submit">Включить decoy</button>
+  </form>
+  {{end}}
+</section>
+{{end}}
 {{end}}

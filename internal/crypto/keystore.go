@@ -19,14 +19,23 @@ import (
 //	kdf.Thr   1 байт   uint8
 //	kdf.KeyL  4 байта  uint32
 //	salt      16 байт
-//	slotA     slotLen  nonce||AEAD(KEK_login,  DEK)
-//	slotB     slotLen  nonce||AEAD(KEK_duress, duressMarker)
+//	slotA     slotLen  nonce||AEAD(KEK_login,  realDEK)
+//	slotB     slotLen  nonce||AEAD(KEK_duress, payloadB)
 //
-// Оба слота одинаковой длины и выглядят как случайный шум: по KDF/формату нельзя
-// определить, какой из них «настоящий». Подробности — docs/04-crypto-design.md.
+// payloadB зависит от версии: v1 — фиксированный duressMarker (duress ⇒ empty-erase), v2 —
+// настоящий decoy-DEK (duress вскрывает засеянный подставной контур). Раскладка и длины у обеих
+// версий идентичны. Оба слота одинаковой длины и выглядят как случайный шум: по KDF/формату
+// нельзя определить, какой из них «настоящий». Подробности — docs/04-crypto-design.md.
 const (
-	magic     = "FOXHOLE1"
+	magic = "FOXHOLE1"
+	// formatVer — legacy-формат: slotB = обёрнутый duressMarker (duress делает empty-erase).
 	formatVer = 1
+	// formatVerDecoy — decoy-формат: slotB = обёрнутый настоящий decoy-DEK (duress вскрывает
+	// заранее засеянный подставной контур). Раскладка байт-в-байт совпадает с v1 — отличаются
+	// лишь семантика slotB и байт версии. Версия служит и переключателем семантики, и
+	// анти-downgrade гейтом: v1-бинарь на v2-keystore вернёт ErrUnsupportedVersion (fail closed),
+	// а не «тихо» не сработавший duress.
+	formatVerDecoy = 2
 
 	saltLen   = 16
 	dekLen    = 32
@@ -37,9 +46,11 @@ const (
 	fileLen = headerLen + 2*slotLen
 )
 
-// duressMarker — фиксированный полезный груз duress-слота. Нужен лишь как
-// детерминированный «не-ключ», который аутентифицируется под duress-KEK. Как ключ
-// не используется никогда. Знание маркера бесполезно без duress-пароля (слот зашифрован).
+// duressMarker — фиксированный полезный груз duress-слота в LEGACY-формате v1. Нужен лишь как
+// детерминированный «не-ключ», который аутентифицируется под duress-KEK; как ключ не
+// используется никогда. Знание маркера бесполезно без duress-пароля (слот зашифрован). В v2
+// duress-слот вместо маркера несёт настоящий decoy-DEK; маркер остаётся для чтения/создания
+// v1-контуров и для реинкарнации ПУСТОГО контура после duress (см. CreateWithDEK, contour.Unlock).
 var duressMarker = []byte("FOXHOLE-DURESS-SLOT-v1\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00")
 
 var (
@@ -73,13 +84,14 @@ var DefaultKDFParams = KDFParams{
 	KeyLen:  dekLen,
 }
 
-// Keystore — обёртка ключа данных, защищённая паролем входа и duress-паролем.
+// Keystore — обёртка ключа данных, защищённая паролём входа и duress-паролем.
 type Keystore struct {
-	path   string
-	params KDFParams
-	salt   []byte
-	slotA  []byte // wrapped DEK (login)
-	slotB  []byte // wrapped marker (duress)
+	path    string
+	version uint8 // formatVer (v1, marker) | formatVerDecoy (v2, decoy-DEK)
+	params  KDFParams
+	salt    []byte
+	slotA   []byte // wrapped realDEK (login)
+	slotB   []byte // wrapped payloadB: duressMarker (v1) | decoyDEK (v2)
 }
 
 // UnlockResult — итог попытки разблокировки.
@@ -111,9 +123,10 @@ func Create(path string, loginPw, duressPw []byte, p KDFParams) (*Keystore, []by
 	return ks, dek, nil
 }
 
-// CreateWithDEK создаёт keystore, оборачивающий УЖЕ ИЗВЕСТНЫЙ dek (например, восстановленный
-// из бэкапа) паролем входа и duress-паролем. dek принадлежит вызывающему и НЕ затирается
-// здесь. Инварианты те же, что у Create: пароли должны различаться, KeyLen и len(dek) == 32.
+// CreateWithDEK создаёт keystore формата v1, оборачивающий УЖЕ ИЗВЕСТНЫЙ dek (например,
+// восстановленный из бэкапа или decoy-DEK при реинкарнации после duress) паролем входа. Duress-слот
+// несёт мёртвый маркер (duress ⇒ empty-erase). dek принадлежит вызывающему и НЕ затирается здесь.
+// Инварианты те же, что у Create: пароли должны различаться, KeyLen и len(dek) == 32.
 func CreateWithDEK(path string, loginPw, duressPw, dek []byte, p KDFParams) (*Keystore, error) {
 	if subtle.ConstantTimeCompare(loginPw, duressPw) == 1 {
 		return nil, ErrSamePassword
@@ -144,11 +157,67 @@ func CreateWithDEK(path string, loginPw, duressPw, dek []byte, p KDFParams) (*Ke
 		return nil, err
 	}
 
-	ks := &Keystore{path: path, params: p, salt: salt, slotA: slotA, slotB: slotB}
+	ks := &Keystore{path: path, version: formatVer, params: p, salt: salt, slotA: slotA, slotB: slotB}
 	if err := ks.write(); err != nil {
 		return nil, err
 	}
 	return ks, nil
+}
+
+// CreateWithDecoy создаёт keystore формата v2 по пути path: slotA оборачивает СЛУЧАЙНЫЙ realDEK
+// паролём входа, slotB оборачивает СЛУЧАЙНЫЙ decoy-DEK duress-паролём. Возвращает keystore, realDEK
+// и decoyDEK (по 32 байта) — вызывающий помещает оба в защищённую память и затирает исходные срезы
+// после использования. Пароли должны различаться; KeyLen == 32.
+func CreateWithDecoy(path string, loginPw, duressPw []byte, p KDFParams) (*Keystore, []byte, []byte, error) {
+	if subtle.ConstantTimeCompare(loginPw, duressPw) == 1 {
+		return nil, nil, nil, ErrSamePassword
+	}
+	if p.KeyLen != dekLen {
+		return nil, nil, nil, errors.New("keystore: KeyLen must be 32")
+	}
+
+	realDEK := make([]byte, dekLen)
+	if _, err := rand.Read(realDEK); err != nil {
+		return nil, nil, nil, err
+	}
+	decoyDEK := make([]byte, dekLen)
+	if _, err := rand.Read(decoyDEK); err != nil {
+		Zero(realDEK)
+		return nil, nil, nil, err
+	}
+
+	salt := make([]byte, saltLen)
+	if _, err := rand.Read(salt); err != nil {
+		Zero(realDEK)
+		Zero(decoyDEK)
+		return nil, nil, nil, err
+	}
+
+	kekLogin := deriveKEK(loginPw, salt, p)
+	defer Zero(kekLogin)
+	kekDuress := deriveKEK(duressPw, salt, p)
+	defer Zero(kekDuress)
+
+	slotA, err := Encrypt(kekLogin, realDEK)
+	if err != nil {
+		Zero(realDEK)
+		Zero(decoyDEK)
+		return nil, nil, nil, err
+	}
+	slotB, err := Encrypt(kekDuress, decoyDEK)
+	if err != nil {
+		Zero(realDEK)
+		Zero(decoyDEK)
+		return nil, nil, nil, err
+	}
+
+	ks := &Keystore{path: path, version: formatVerDecoy, params: p, salt: salt, slotA: slotA, slotB: slotB}
+	if err := ks.write(); err != nil {
+		Zero(realDEK)
+		Zero(decoyDEK)
+		return nil, nil, nil, err
+	}
+	return ks, realDEK, decoyDEK, nil
 }
 
 // Load читает keystore с диска (без разблокировки).
@@ -172,7 +241,8 @@ func parseKeystore(path string, data []byte) (*Keystore, error) {
 		return nil, ErrBadFormat
 	}
 	off += 8
-	if data[off] != formatVer {
+	ver := data[off]
+	if ver != formatVer && ver != formatVerDecoy {
 		return nil, ErrUnsupportedVersion
 	}
 	off++
@@ -194,15 +264,21 @@ func parseKeystore(path string, data []byte) (*Keystore, error) {
 	slotB := make([]byte, slotLen)
 	copy(slotB, data[off:off+slotLen])
 
-	return &Keystore{path: path, params: p, salt: salt, slotA: slotA, slotB: slotB}, nil
+	return &Keystore{path: path, version: ver, params: p, salt: salt, slotA: slotA, slotB: slotB}, nil
 }
 
-// Unlock пробует разблокировать keystore паролем. При Normal возвращает DEK (32 байта;
-// вызывающий помещает его в защищённую память и затирает). При Duress возвращает nil DEK —
-// вызывающий обязан немедленно вызвать Destroy(). При Wrong — nil.
+// Unlock пробует разблокировать keystore паролем. Возможные исходы:
+//   - Normal: возвращает realDEK (32 байта; вызывающий помещает его в защищённую память и
+//     затирает).
+//   - Duress (v2): возвращает decoy-DEK (32 байта) — вызывающий обязан выполнить crypto-erase
+//     реального контура и вскрыть под этим ключом засеянные decoy-блобы (см. contour.Unlock).
+//   - Duress (v1, legacy): возвращает nil — вызывающий выполняет crypto-erase и реинкарнирует
+//     ПУСТОЙ контур (историческое поведение).
+//   - Wrong: nil.
 //
-// Обе AEAD-проверки выполняются всегда (ветвление после), чтобы тайминг не выдавал,
-// какой слот совпал. Основное время и так занимает Argon2id.
+// Обе AEAD-проверки выполняются всегда (ветвление после), чтобы тайминг не выдавал, какой слот
+// совпал. Ветвление по ks.version от пароля не зависит (версия — публичный байт заголовка).
+// Основное время и так занимает Argon2id.
 func (ks *Keystore) Unlock(password []byte) (UnlockResult, []byte) {
 	kek := deriveKEK(password, ks.salt, ks.params)
 	defer Zero(kek)
@@ -212,26 +288,33 @@ func (ks *Keystore) Unlock(password []byte) (UnlockResult, []byte) {
 
 	switch {
 	case errA == nil:
+		// Пароль входа: slotA открылся, payload == realDEK.
 		if errB == nil {
-			Zero(ptB)
+			Zero(ptB) // при различных паролях недостижимо; перестраховка
 		}
-		return Normal, ptA // ptA == DEK
-	case errB == nil && subtle.ConstantTimeCompare(ptB, duressMarker) == 1:
+		return Normal, ptA
+	case errB == nil:
+		// Duress-пароль: slotB открылся.
+		if ks.version == formatVerDecoy {
+			// v2: payload — настоящий decoy-DEK, отдаём его как ключ (НЕ затираем).
+			return Duress, ptB
+		}
+		// v1 (legacy): payload обязан совпасть с маркером; иначе это повреждение слота.
+		if subtle.ConstantTimeCompare(ptB, duressMarker) == 1 {
+			Zero(ptB)
+			return Duress, nil
+		}
 		Zero(ptB)
-		return Duress, nil
+		return Wrong, nil
 	default:
-		// errA здесь гарантированно != nil (иначе сработал бы первый case), ptA == nil.
-		// errB может быть nil лишь при повреждении duress-слота (маркер не совпал) — затираем.
-		if errB == nil {
-			Zero(ptB)
-		}
+		// errA != nil и errB != nil — ни один слот не открылся.
 		return Wrong, nil
 	}
 }
 
 // ChangeLoginPassword переобёртывает DEK под новый пароль входа. Данные (vault) не
 // затрагиваются. dek должен быть актуальным DEK (из успешного Unlock). Если новый пароль
-// совпадает с duress-паролем — ErrSamePassword (иначе duress-слот «открывался» бы как вход).
+// совпадает с duress-паролём — ErrSamePassword (иначе duress-слот «открывался» бы как вход).
 func (ks *Keystore) ChangeLoginPassword(dek, newLoginPw []byte) error {
 	if len(dek) != dekLen {
 		return errors.New("keystore: invalid DEK length")
@@ -249,8 +332,10 @@ func (ks *Keystore) ChangeLoginPassword(dek, newLoginPw []byte) error {
 	return ks.write()
 }
 
-// SetDuressPassword устанавливает новый duress-пароль (переобёртывает duress-слот).
-// Если новый duress совпадает с паролем входа — ErrSamePassword.
+// SetDuressPassword устанавливает новый duress-пароль для LEGACY-контура (v1): переобёртывает
+// duress-слот фиксированным маркером и явно фиксирует версию v1 (duress ⇒ empty-erase). Для
+// decoy-контуров (v2) используйте SetDecoySlot, сохраняющий decoy-DEK. Если новый duress
+// совпадает с паролём входа — ErrSamePassword.
 func (ks *Keystore) SetDuressPassword(newDuressPw []byte) error {
 	kekNew := deriveKEK(newDuressPw, ks.salt, ks.params)
 	defer Zero(kekNew)
@@ -262,6 +347,30 @@ func (ks *Keystore) SetDuressPassword(newDuressPw []byte) error {
 		return err
 	}
 	ks.slotB = slotB
+	ks.version = formatVer
+	return ks.write()
+}
+
+// SetDecoySlot оборачивает decoyDEK в duress-слот под duress-KEK = Argon2id(duressPw) и переводит
+// keystore в формат v2. Используется и для ВКЛЮЧЕНИЯ decoy (миграция v1→v2), и для смены
+// duress-пароля с СОХРАНЕНИЕМ уже засеянного decoy (вызывающий передаёт существующий decoyDEK,
+// прочитанный из держателя под реальным DEK). decoyDEK — собственность вызывающего, здесь не
+// затирается. Если duress-пароль открывал бы login-слот — ErrSamePassword.
+func (ks *Keystore) SetDecoySlot(decoyDEK, duressPw []byte) error {
+	if len(decoyDEK) != dekLen {
+		return errors.New("keystore: invalid decoy DEK length")
+	}
+	kekDuress := deriveKEK(duressPw, ks.salt, ks.params)
+	defer Zero(kekDuress)
+	if _, err := Decrypt(kekDuress, ks.slotA); err == nil {
+		return ErrSamePassword // duress совпал бы с паролём входа
+	}
+	slotB, err := Encrypt(kekDuress, decoyDEK)
+	if err != nil {
+		return err
+	}
+	ks.slotB = slotB
+	ks.version = formatVerDecoy
 	return ks.write()
 }
 
@@ -274,10 +383,17 @@ func (ks *Keystore) Destroy() error {
 // Path возвращает путь к файлу keystore.
 func (ks *Keystore) Path() string { return ks.path }
 
+// Version возвращает версию формата keystore (formatVer | formatVerDecoy).
+func (ks *Keystore) Version() uint8 { return ks.version }
+
+// HasDecoy сообщает, несёт ли duress-слот настоящий decoy-DEK (формат v2). Для v1 — false
+// (duress делает empty-erase).
+func (ks *Keystore) HasDecoy() bool { return ks.version == formatVerDecoy }
+
 func (ks *Keystore) write() error {
 	buf := make([]byte, 0, fileLen)
 	buf = append(buf, magic...)
-	buf = append(buf, formatVer)
+	buf = append(buf, ks.version)
 	buf = binary.LittleEndian.AppendUint32(buf, ks.params.Time)
 	buf = binary.LittleEndian.AppendUint32(buf, ks.params.Memory)
 	buf = append(buf, ks.params.Threads)
