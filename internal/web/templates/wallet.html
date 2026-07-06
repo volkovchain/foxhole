@@ -1,23 +1,61 @@
-{{define "title"}}Кошелёк{{end}}
+{{define "title"}}Кошельки{{end}}
 {{define "content"}}
-<h1>Кошелёк · Bitcoin</h1>
-<p class="muted small">Горячий watch-only-кошелёк. Сид/ключи хранятся под DEK и уничтожаются
-duress-паролём (принуждение → ключи сожжены). Весь сетевой обмен — только через Tor. Начинайте
-на testnet с малых сумм.</p>
-
 {{with .Wallet}}
-{{if .NeedsSetup}}
+
+{{if eq .Page "overview"}}
+{{/* ---------- ОБЗОР: список кошельков ---------- */}}
+<h1>Кошельки</h1>
+<p class="muted small">Горячие кошельки под DEK (уничтожаются duress-паролём); весь сетевой обмен —
+только через Tor. Начинайте на testnet/stagenet с малых сумм.</p>
+
+<div class="walletcards">
+  {{with .BTCSummary}}
+  <section class="card walletcard">
+    <h2>Bitcoin</h2>
+    {{if .Configured}}
+      <p class="balance">{{if .Balance}}{{.Balance}}{{else}}—{{end}} <span class="unit">BTC</span></p>
+      <p class="muted small">сеть <span class="tag">{{.Network}}</span> · {{.Status}}</p>
+      <a href="{{.Link}}" class="btnlink">Открыть →</a>
+    {{else}}
+      <p class="muted">Не настроен.</p>
+      <a href="{{.Link}}" class="btnlink">Создать / импортировать →</a>
+    {{end}}
+  </section>
+  {{end}}
+
+  {{with .XMRSummary}}
+  <section class="card walletcard">
+    <h2>Monero</h2>
+    {{if not .Available}}
+      <p class="muted small">Недоступен: {{.Status}}. Запустите демон с <code>-monero-rpc</code> (см. deploy).</p>
+    {{else if .Configured}}
+      <p class="balance">{{if .Balance}}{{.Balance}}{{else}}—{{end}} <span class="unit">XMR</span></p>
+      <p class="muted small">сеть <span class="tag">{{.Network}}</span> · {{.Status}}</p>
+      <a href="{{.Link}}" class="btnlink">Открыть →</a>
+    {{else}}
+      <p class="muted">Не настроен.</p>
+      <a href="{{.Link}}" class="btnlink">Создать / импортировать →</a>
+    {{end}}
+  </section>
+  {{end}}
+</div>
+
+{{else if eq .Page "btc"}}
+{{/* ---------- BITCOIN ---------- */}}
+{{with .BTC}}
+<p class="crumb"><a href="/wallet">← Кошельки</a></p>
+<h1>Bitcoin</h1>
+
+{{if .Setup}}
+{{/* --- создание/импорт --- */}}
 <section class="card narrow">
-  <h2>Создать или импортировать кошелёк</h2>
-  <p class="muted small">Оставьте поле сид-фразы пустым, чтобы сгенерировать новый кошелёк
-  (фраза будет показана один раз — сразу запишите её офлайн). Или вставьте существующую
-  BIP39-фразу для импорта.</p>
-  <form method="post" action="/wallet/setup" autocomplete="off">
+  <h2>Создать или импортировать</h2>
+  <p class="muted small">Оставьте поле сид-фразы пустым, чтобы сгенерировать новый кошелёк (фраза
+  будет показана один раз — сразу запишите её офлайн). Или вставьте существующую BIP39-фразу.</p>
+  <form method="post" action="/wallet/btc/setup" autocomplete="off">
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
     <label>Сеть
-      <select name="network">
-        {{range .Networks}}<option value="{{.}}">{{.}}</option>{{end}}
-      </select>
+      <select name="network">{{range .Networks}}<option value="{{.}}">{{.}}</option>{{end}}</select>
     </label>
     <label>BIP39 сид-фраза (для импорта; пусто = сгенерировать)
       <textarea name="mnemonic" rows="3" autocomplete="off" spellcheck="false"></textarea>
@@ -25,34 +63,32 @@ duress-паролём (принуждение → ключи сожжены). В
     <button type="submit">Создать / импортировать</button>
   </form>
 </section>
-{{else}}
 
+{{else if .SeedForm}}
+{{/* --- повторный показ сида: re-auth --- */}}
+<section class="card narrow">
+  <h2>Показать сид-фразу</h2>
+  <p class="alert error small">Сид — master-ключ ко всем средствам. Введите пароль входа, чтобы
+  подтвердить, что это вы. Не показывайте экран посторонним.</p>
+  <form method="post" action="/wallet/btc/seed" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <label>Пароль входа<input type="password" name="password" autocomplete="current-password" required autofocus></label>
+    <button type="submit" class="danger">Показать сид</button>
+  </form>
+  <a href="/wallet/btc" class="crumb">Отмена</a>
+</section>
+
+{{else}}
+{{/* --- детали / подтверждение / показ сида --- */}}
 {{if .ShowMnemonic}}
 <div class="alert error">
-  <strong>⚠ Запишите сид-фразу офлайн ПРЯМО СЕЙЧАС.</strong> Она показывается один раз. Это
-  master-ключ ко всем средствам кошелька — кто знает фразу, владеет монетами. Не сохраняйте её
-  в цифровом виде на подключённых устройствах. Duress-пароль уничтожит локальную копию.
+  <strong>⚠ Запишите сид-фразу офлайн.</strong> Это master-ключ ко всем средствам кошелька; кто
+  знает фразу — владеет монетами. Не храните её в цифровом виде на подключённых устройствах.
+  Duress-пароль уничтожит локальную копию.
   <pre class="seed">{{.ShowMnemonic}}</pre>
+  <button type="button" class="copybtn" data-copy-text="{{.ShowMnemonic}}">Скопировать</button>
 </div>
 {{end}}
-
-<section class="card">
-  <h2>Баланс</h2>
-  <p class="balance">{{.Balance}} <span class="unit">BTC</span></p>
-  <p class="muted small">
-    Сеть: <span class="tag">{{.Network}}</span>
-    · Бэкенд: <span class="tag">{{.Backend}}</span>
-    {{if .Synced}}· синхронизирован (высота {{.Height}}){{else}}· НЕ синхронизирован{{end}}
-  </p>
-  {{if .Experimental}}
-  <p class="alert error small">⚠ EXPERIMENTAL: бэкенд neutrino не верифицирован вживую в этой
-  среде — баланс/история могут быть неполны. Доверяйте цифрам только после проверки на testnet.</p>
-  {{end}}
-  {{if not .Synced}}
-  <p class="muted small">Баланс и история появятся после подключения и синхронизации chain-бэкенда
-  поверх Tor. Адрес приёма ниже валиден уже сейчас.</p>
-  {{end}}
-</section>
 
 {{if .Confirm}}
 <section class="card narrow">
@@ -64,25 +100,38 @@ duress-паролём (принуждение → ключи сожжены). В
     <dt>Комиссия</dt><dd>{{.Confirm.FeeBTC}} BTC ({{.Confirm.FeeRateVB}} сат/вбайт)</dd>
     <dt>Итого спишется</dt><dd><strong>{{.Confirm.TotalBTC}} BTC</strong></dd>
   </dl>
-  <form method="post" action="/wallet/send/confirm" class="inline">
+  <form method="post" action="/wallet/btc/send/confirm" class="inline">
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
     <input type="hidden" name="to" value="{{.Confirm.To}}">
     <input type="hidden" name="amount_sat" value="{{.Confirm.AmountSat}}">
     <input type="hidden" name="fee_rate" value="{{.Confirm.FeeRateVB}}">
     <button type="submit" class="danger">Отправить</button>
   </form>
-  <a href="/wallet" class="crumb">Отмена</a>
+  <a href="/wallet/btc" class="crumb">Отмена</a>
 </section>
-{{else}}
+{{else if .ReceiveAddr}}
+<section class="card">
+  <h2>Баланс</h2>
+  <p class="balance">{{.Balance}} <span class="unit">BTC</span></p>
+  <p class="muted small">
+    сеть <span class="tag">{{.Network}}</span> · бэкенд <span class="tag">{{.Backend}}</span>
+    {{if .Synced}}· синхронизирован (высота {{.Height}}){{else}}· НЕ синхронизирован{{end}}
+  </p>
+  {{if .Experimental}}
+  <p class="alert error small">⚠ EXPERIMENTAL: бэкенд neutrino не верифицирован вживую — баланс/
+  история могут быть неполны. Доверяйте цифрам только после проверки на testnet.</p>
+  {{end}}
+</section>
 
 <section class="card">
   <h2>Приём</h2>
   <div class="receive">
     {{if .ReceiveQR}}<div class="qr">{{.ReceiveQR}}</div>{{end}}
     <div>
-      <p class="muted small">Свежий адрес (не переиспользуйте — для приватности берите новый):</p>
+      <p class="muted small">Свежий адрес (не переиспользуйте):</p>
       <p class="addr">{{.ReceiveAddr}}</p>
-      <form method="post" action="/wallet/receive" class="inline">
+      <button type="button" class="copybtn" data-copy-text="{{.ReceiveAddr}}">Скопировать адрес</button>
+      <form method="post" action="/wallet/btc/receive" class="inline">
         <input type="hidden" name="csrf" value="{{$.CSRF}}">
         <button type="submit">Новый адрес</button>
       </form>
@@ -92,9 +141,7 @@ duress-паролём (принуждение → ключи сожжены). В
 
 <section class="card narrow">
   <h2>Отправка</h2>
-  <p class="muted small">Суммы целочисленны (сатоши). Комиссия — в сат/вбайт. Отправка требует
-  синхронизированного бэкенда; на следующем шаге вы подтвердите получателя/сумму/комиссию.</p>
-  <form method="post" action="/wallet/send">
+  <form method="post" action="/wallet/btc/send">
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
     <label>Адрес получателя<input type="text" name="to" autocomplete="off" spellcheck="false" required></label>
     <label>Сумма (BTC)<input type="text" name="amount" inputmode="decimal" placeholder="0.001" required></label>
@@ -118,24 +165,32 @@ duress-паролём (принуждение → ключи сожжены). В
     {{end}}
     </tbody>
   </table>
-  {{else}}
-  <p class="muted">Транзакций пока нет.</p>
-  {{end}}
+  {{else}}<p class="muted">Транзакций пока нет.</p>{{end}}
 </section>
-{{end}}{{/* if .Confirm */}}
-{{end}}{{/* if .NeedsSetup */}}
 
+<p class="muted small"><a href="/wallet/btc/seed">Показать сид-фразу</a> (потребуется пароль входа) ·
+<a href="/wallet">← к списку</a></p>
+{{else}}
+<p><a href="/wallet/btc" class="btnlink">← к кошельку</a></p>
+{{end}}
+{{end}}
+{{end}}{{/* with .BTC */}}
+
+{{else if eq .Page "xmr"}}
+{{/* ---------- MONERO ---------- */}}
 {{with .XMR}}
-<hr>
-<h1>Кошелёк · Monero</h1>
+<p class="crumb"><a href="/wallet">← Кошельки</a></p>
+<h1>Monero</h1>
+
 {{if not .Available}}
 <p class="muted small">XMR-кошелёк недоступен: monero-wallet-rpc не настроен (запустите демон с
 <code>-monero-rpc</code>; см. deploy). Ключи Monero живут в процессе ноды, вне memguard.</p>
-{{else if .NeedsSetup}}
+
+{{else if .Setup}}
 <section class="card narrow">
   <h2>Настроить XMR-кошелёк</h2>
   <p class="muted small">Foxhole драйвит monero-wallet-rpc. Пароль wallet-файла хранится под DEK и
-  передаётся ноде через open_wallet. Начинайте на stagenet.</p>
+  передаётся ноде через open_wallet. При создании 25-словный сид будет показан один раз. Старт — stagenet.</p>
   <form method="post" action="/wallet/xmr/setup" autocomplete="off">
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
     <label>Сеть
@@ -152,11 +207,35 @@ duress-паролём (принуждение → ключи сожжены). В
     <button type="submit">Настроить</button>
   </form>
 </section>
-{{else if .Confirm}}
+
+{{else if .SeedForm}}
+<section class="card narrow">
+  <h2>Показать сид-фразу</h2>
+  <p class="alert error small">Сид (25 слов) — master-ключ ко всем средствам. Введите пароль входа.
+  Не показывайте экран посторонним.</p>
+  <form method="post" action="/wallet/xmr/seed" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <label>Пароль входа<input type="password" name="password" autocomplete="current-password" required autofocus></label>
+    <button type="submit" class="danger">Показать сид</button>
+  </form>
+  <a href="/wallet/xmr" class="crumb">Отмена</a>
+</section>
+
+{{else}}
+{{if .ShowMnemonic}}
+<div class="alert error">
+  <strong>⚠ Запишите сид-фразу Monero (25 слов) офлайн.</strong> Это master-ключ ко всем средствам.
+  Duress-пароль уничтожит локальный пароль wallet-файла, но сам файл остаётся на ноде — сохраните сид.
+  <pre class="seed">{{.ShowMnemonic}}</pre>
+  <button type="button" class="copybtn" data-copy-text="{{.ShowMnemonic}}">Скопировать</button>
+</div>
+{{end}}
+{{if .Err}}<p class="alert error small">{{.Err}}</p>{{end}}
+
+{{if .Confirm}}
 <section class="card narrow">
   <h2>Подтвердите отправку XMR</h2>
-  <p class="alert error small">Проверьте получателя и сумму. Отправка необратима. Комиссию
-  рассчитает нода при отправке.</p>
+  <p class="alert error small">Проверьте получателя и сумму. Отправка необратима. Комиссию считает нода.</p>
   <dl class="confirm">
     <dt>Получатель</dt><dd class="addr">{{.Confirm.To}}</dd>
     <dt>Сумма</dt><dd>{{.Confirm.AmountXMR}} XMR</dd>
@@ -167,23 +246,13 @@ duress-паролём (принуждение → ключи сожжены). В
     <input type="hidden" name="amount_pico" value="{{.Confirm.AmountPico}}">
     <button type="submit" class="danger">Отправить</button>
   </form>
-  <a href="/wallet" class="crumb">Отмена</a>
+  <a href="/wallet/xmr" class="crumb">Отмена</a>
 </section>
-{{else}}
-{{if .Err}}<p class="alert error small">{{.Err}}</p>{{end}}
-{{if .ShowMnemonic}}
-<div class="alert error">
-  <strong>⚠ Запишите сид-фразу Monero (25 слов) офлайн ПРЯМО СЕЙЧАС.</strong> Она показывается один
-  раз. Это master-ключ ко всем средствам кошелька. Duress-пароль уничтожит локальный пароль
-  wallet-файла, но сам файл остаётся на ноде — сохраните сид, иначе восстановить кошелёк будет нечем.
-  <pre class="seed">{{.ShowMnemonic}}</pre>
-</div>
-{{end}}
-{{if .Opened}}
+{{else if .Opened}}
 <section class="card">
   <h2>Баланс</h2>
   <p class="balance">{{.Balance}} <span class="unit">XMR</span></p>
-  <p class="muted small">Всего (с неразблокированным): {{.Total}} XMR · сеть <span class="tag">{{.Network}}</span></p>
+  <p class="muted small">всего (с неразблокированным): {{.Total}} XMR · сеть <span class="tag">{{.Network}}</span></p>
 </section>
 <section class="card">
   <h2>Приём</h2>
@@ -192,6 +261,7 @@ duress-паролём (принуждение → ключи сожжены). В
     <div>
       <p class="muted small">Субадрес приёма (для нового берите свежий):</p>
       <p class="addr">{{.ReceiveAddr}}</p>
+      <button type="button" class="copybtn" data-copy-text="{{.ReceiveAddr}}">Скопировать адрес</button>
       <form method="post" action="/wallet/xmr/receive" class="inline">
         <input type="hidden" name="csrf" value="{{$.CSRF}}">
         <button type="submit">Новый субадрес</button>
@@ -225,9 +295,14 @@ duress-паролём (принуждение → ключи сожжены). В
   </table>
   {{else}}<p class="muted">Транзакций пока нет.</p>{{end}}
 </section>
-{{end}}{{/* if .Opened */}}
-{{end}}{{/* Available/NeedsSetup/Confirm/else */}}
+<p class="muted small"><a href="/wallet/xmr/seed">Показать сид-фразу</a> (потребуется пароль входа) ·
+<a href="/wallet">← к списку</a></p>
+{{else if not .ShowMnemonic}}
+<p><a href="/wallet/xmr" class="btnlink">← к кошельку</a></p>
+{{end}}
+{{end}}
 {{end}}{{/* with .XMR */}}
 
+{{end}}{{/* Page switch */}}
 {{end}}{{/* with .Wallet */}}
 {{end}}{{/* define content */}}

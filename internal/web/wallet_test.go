@@ -48,11 +48,23 @@ const walletTestMnemonic = "abandon abandon abandon abandon abandon abandon aban
 
 // setupWalletSession поднимает сервер (с опциональной chain-фабрикой), создаёт контур и логинится.
 func setupWalletSession(t *testing.T, factory WalletChainFactory) (*httptest.Server, *http.Client) {
+	return setupWalletServer(t, Config{WalletChainFactory: factory})
+}
+
+// setupWalletSessionXMR — сессия с настроенным monero-wallet-rpc (moneroAddr).
+func setupWalletSessionXMR(t *testing.T, moneroAddr string) (*httptest.Server, *http.Client) {
+	return setupWalletServer(t, Config{MoneroRPCAddr: moneroAddr})
+}
+
+func setupWalletServer(t *testing.T, cfg Config) (*httptest.Server, *http.Client) {
 	t.Helper()
 	c := contour.New(t.TempDir())
 	c.Params = testKDF
 	clk := &clock{t: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)}
-	s := NewServer(Config{Contour: c, IdleTimeout: 15 * time.Minute, Now: clk.now, WalletChainFactory: factory})
+	cfg.Contour = c
+	cfg.IdleTimeout = 15 * time.Minute
+	cfg.Now = clk.now
+	s := NewServer(cfg)
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
 	t.Cleanup(s.Lock) // остановить chain-клиент кошелька до удаления t.TempDir
@@ -62,20 +74,13 @@ func setupWalletSession(t *testing.T, factory WalletChainFactory) (*httptest.Ser
 	return ts, cl
 }
 
-// setupWalletSessionXMR — сессия с настроенным monero-wallet-rpc (moneroAddr) и без BTC-бэкенда.
-func setupWalletSessionXMR(t *testing.T, moneroAddr string) (*httptest.Server, *http.Client) {
+func mustGetW(t *testing.T, cl *http.Client, url string) *http.Response {
 	t.Helper()
-	c := contour.New(t.TempDir())
-	c.Params = testKDF
-	clk := &clock{t: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)}
-	s := NewServer(Config{Contour: c, IdleTimeout: 15 * time.Minute, Now: clk.now, MoneroRPCAddr: moneroAddr})
-	ts := httptest.NewServer(s.Handler())
-	t.Cleanup(ts.Close)
-	t.Cleanup(s.Lock)
-	cl := newClient(t)
-	doSetup(t, cl, ts.URL, "login-pass", "duress-pass")
-	doLogin(t, cl, ts.URL, "login-pass")
-	return ts, cl
+	resp, err := cl.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp
 }
 
 // mockMoneroRPC поднимает мок monero-wallet-rpc с фиксированными ответами.
@@ -109,131 +114,60 @@ func mockMoneroRPC(t *testing.T) string {
 	return strings.TrimPrefix(srv.URL, "http://")
 }
 
-// TestWalletXMRFlow — настройка XMR через мок-ноду, отображение баланса/адреса, отправка с
-// подтверждением. Проверяет целочисленный формат (2.000000000000 из piconero).
-func TestWalletXMRFlow(t *testing.T) {
-	ts, cl := setupWalletSessionXMR(t, mockMoneroRPC(t))
-	csrf := walletCSRF(t, cl, ts.URL)
-
-	// секция XMR предлагает настройку
-	if !strings.Contains(body(t, mustGetW(t, cl, ts.URL+"/wallet")), "Настроить XMR-кошелёк") {
-		t.Fatal("нет формы настройки XMR")
-	}
-	// настройка (create) — ответ должен один раз показать 25-словный сид Monero для бэкапа
-	resp, err := cl.PostForm(ts.URL+"/wallet/xmr/setup", url.Values{
-		"csrf": {csrf}, "network": {"stagenet"}, "wallet_file": {"w"}, "wallet_pass": {"p"}, "mode": {"create"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if setup := body(t, resp); !strings.Contains(setup, "Запишите сид-фразу Monero") || !strings.Contains(setup, "sequence atlas unveil") {
-		t.Fatalf("сид Monero не показан один раз после создания: %s", setup)
-	}
-	// повторный заход: сид больше НЕ показывается
-	if again := body(t, mustGetW(t, cl, ts.URL+"/wallet")); strings.Contains(again, "Запишите сид-фразу Monero") {
-		t.Fatal("сид Monero показан повторно — должен показываться только один раз")
-	}
+// TestWalletOverviewLists — /wallet показывает обзор с карточками обоих кошельков (не смешивает
+// их на одной странице): BTC «не настроен», XMR «недоступен» без monero-rpc.
+func TestWalletOverviewLists(t *testing.T) {
+	ts, cl := setupWalletSession(t, nil)
 	page := body(t, mustGetW(t, cl, ts.URL+"/wallet"))
-	if !strings.Contains(page, "2.000000000000") {
-		t.Fatalf("XMR-баланс не отображён (2 XMR из piconero): %s", page)
+	if !strings.Contains(page, "Bitcoin") || !strings.Contains(page, "Monero") {
+		t.Fatalf("обзор не перечислил оба кошелька: %s", page)
 	}
-	if !strings.Contains(page, "5primaryXMRaddress") {
-		t.Fatal("XMR-адрес приёма не отображён")
+	if !strings.Contains(page, "monero-wallet-rpc") {
+		t.Fatal("нет сообщения о недоступности XMR")
 	}
-
-	// preview отправки
-	resp, err = cl.PostForm(ts.URL+"/wallet/xmr/send", url.Values{
-		"csrf": {csrf}, "to": {"8recipientaddress"}, "amount": {"0.5"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p := body(t, resp); !strings.Contains(p, "Подтвердите отправку XMR") || !strings.Contains(p, "0.500000000000") {
-		t.Fatalf("нет подтверждения XMR-отправки: %s", p)
-	}
-
-	// confirm отправки
-	resp, err = cl.PostForm(ts.URL+"/wallet/xmr/send/confirm", url.Values{
-		"csrf": {csrf}, "to": {"8recipientaddress"}, "amount_pico": {"500000000000"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p := body(t, resp); !strings.Contains(p, "xmrtxhash") {
-		t.Fatalf("нет txid после XMR-отправки: %s", p)
+	// на обзоре нет форм создания (создание — на отдельной странице)
+	if strings.Contains(page, "Создать или импортировать") {
+		t.Fatal("форма создания не должна быть на обзоре")
 	}
 }
 
-// TestWalletXMRDisabled — без monero-rpc секция сообщает о недоступности.
-func TestWalletXMRDisabled(t *testing.T) {
-	ts, cl := setupWalletSession(t, nil) // без MoneroRPCAddr
-	if !strings.Contains(body(t, mustGetW(t, cl, ts.URL+"/wallet")), "monero-wallet-rpc не настроен") {
-		t.Fatal("ожидалось сообщение о недоступности XMR")
-	}
-}
-
-func mustGetW(t *testing.T, cl *http.Client, url string) *http.Response {
-	t.Helper()
-	resp, err := cl.Get(url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return resp
-}
-
-func walletCSRF(t *testing.T, cl *http.Client, base string) string {
-	t.Helper()
-	resp, err := cl.Get(base + "/wallet")
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := csrfRe.FindStringSubmatch(body(t, resp))
-	if m == nil {
-		t.Fatal("csrf-токен не найден на /wallet")
-	}
-	return m[1]
-}
-
-// TestWalletSetupGenerate — /wallet без кошелька показывает форму; setup генерирует кошелёк,
-// показывает сид один раз и валидный testnet-адрес приёма.
-func TestWalletSetupGenerate(t *testing.T) {
+// TestWalletBTCSetupGenerate — отдельная страница setup генерирует кошелёк, показывает сид один
+// раз и валидный testnet-адрес; повторный заход на /wallet/btc сид не показывает.
+func TestWalletBTCSetupGenerate(t *testing.T) {
 	ts, cl := setupWalletSession(t, nil)
 
-	resp, _ := cl.Get(ts.URL + "/wallet")
-	if b := body(t, resp); !strings.Contains(b, "Создать или импортировать") {
-		t.Fatalf("ожидалась форма создания кошелька, got: %s", b)
+	// /wallet/btc без кошелька → редирект на setup; форма создания — на отдельной странице
+	if b := body(t, mustGetW(t, cl, ts.URL+"/wallet/btc/setup")); !strings.Contains(b, "Создать или импортировать") {
+		t.Fatalf("ожидалась форма создания на /wallet/btc/setup: %s", b)
 	}
 
-	csrf := walletCSRF(t, cl, ts.URL)
-	resp, err := cl.PostForm(ts.URL+"/wallet/setup", url.Values{
+	csrf := grabCSRF(t, cl, ts.URL)
+	resp, err := cl.PostForm(ts.URL+"/wallet/btc/setup", url.Values{
 		"csrf": {csrf}, "network": {"testnet"}, "mnemonic": {""},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	page := body(t, resp)
-	// сид показан один раз (12 слов) + предупреждение
 	if !strings.Contains(page, "Запишите сид-фразу офлайн") {
 		t.Fatal("сгенерированный сид не показан для бэкапа")
 	}
 	if !tbAddrRe.MatchString(page) {
 		t.Fatal("не показан testnet-адрес приёма после setup")
 	}
-
-	// повторный заход на /wallet: сид больше НЕ показывается
-	resp, _ = cl.Get(ts.URL + "/wallet")
-	if b := body(t, resp); strings.Contains(b, "Запишите сид-фразу офлайн") {
-		t.Fatal("сид показан повторно — должен показываться только один раз")
+	// повторный заход: сид больше НЕ показывается
+	if b := body(t, mustGetW(t, cl, ts.URL+"/wallet/btc")); strings.Contains(b, "Запишите сид-фразу офлайн") {
+		t.Fatal("сид показан повторно на детальной странице — должен только один раз")
 	}
 }
 
-// TestWalletImportAndFreshAddress — импорт известной мнемоники даёт BIP84-адрес; «новый адрес»
-// выдаёт другой адрес (защита от reuse).
-func TestWalletImportAndFreshAddress(t *testing.T) {
+// TestWalletBTCImportAndFreshAddress — импорт известной мнемоники даёт BIP84-адрес; «новый адрес»
+// выдаёт другой адрес.
+func TestWalletBTCImportAndFreshAddress(t *testing.T) {
 	ts, cl := setupWalletSession(t, nil)
-	csrf := walletCSRF(t, cl, ts.URL)
+	csrf := grabCSRF(t, cl, ts.URL)
 
-	resp, err := cl.PostForm(ts.URL+"/wallet/setup", url.Values{
+	resp, err := cl.PostForm(ts.URL+"/wallet/btc/setup", url.Values{
 		"csrf": {csrf}, "network": {"testnet"}, "mnemonic": {walletTestMnemonic},
 	})
 	if err != nil {
@@ -249,51 +183,80 @@ func TestWalletImportAndFreshAddress(t *testing.T) {
 	}
 
 	first := tbAddrRe.FindString(page)
-	resp, err = cl.PostForm(ts.URL+"/wallet/receive", url.Values{"csrf": {csrf}})
+	resp, err = cl.PostForm(ts.URL+"/wallet/btc/receive", url.Values{"csrf": {csrf}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if resp.StatusCode != http.StatusSeeOther {
-		t.Fatalf("/wallet/receive: status %d", resp.StatusCode)
+		t.Fatalf("/wallet/btc/receive: status %d", resp.StatusCode)
 	}
 	resp.Body.Close()
 
-	resp, _ = cl.Get(ts.URL + "/wallet")
-	if next := tbAddrRe.FindString(body(t, resp)); next == first {
+	if next := tbAddrRe.FindString(body(t, mustGetW(t, cl, ts.URL+"/wallet/btc"))); next == first {
 		t.Fatalf("адрес приёма не сменился после «Новый адрес»: %s", next)
 	}
 }
 
-// TestWalletBalanceFromChain — с настроенным (стаб) chain-бэкендом баланс отображается из сатоши.
-func TestWalletBalanceFromChain(t *testing.T) {
+// TestWalletBTCSeedReauth — повторный показ сида требует пароль входа: неверный → отказ, верный →
+// сид показан.
+func TestWalletBTCSeedReauth(t *testing.T) {
+	ts, cl := setupWalletSession(t, nil)
+	csrf := grabCSRF(t, cl, ts.URL)
+	if _, err := cl.PostForm(ts.URL+"/wallet/btc/setup", url.Values{
+		"csrf": {csrf}, "network": {"testnet"}, "mnemonic": {walletTestMnemonic},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// форма re-auth
+	if b := body(t, mustGetW(t, cl, ts.URL+"/wallet/btc/seed")); !strings.Contains(b, "Пароль входа") {
+		t.Fatalf("нет формы повторного ввода пароля: %s", b)
+	}
+	// неверный пароль → отказ, сид не показан
+	resp, err := cl.PostForm(ts.URL+"/wallet/btc/seed", url.Values{"csrf": {csrf}, "password": {"wrong"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := body(t, resp); !strings.Contains(p, "неверный пароль") || strings.Contains(p, "abandon abandon") {
+		t.Fatalf("неверный пароль не должен раскрывать сид: %s", p)
+	}
+	// верный пароль → сид показан
+	resp, err = cl.PostForm(ts.URL+"/wallet/btc/seed", url.Values{"csrf": {csrf}, "password": {"login-pass"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := body(t, resp); !strings.Contains(p, "abandon abandon abandon") {
+		t.Fatalf("верный пароль не раскрыл сид: %s", p)
+	}
+}
+
+// TestWalletBTCBalanceFromChain — с настроенным (стаб) chain-бэкендом баланс отображается из сатоши.
+func TestWalletBTCBalanceFromChain(t *testing.T) {
 	factory := func(btc.Network) (btc.Chain, error) {
 		return btc.NewStubChain(btc.Balance{Confirmed: 150_000_000}, []btc.Txn{
 			{TxID: "abc", AmountSat: 150_000_000, Confirmations: 3},
 		}, nil), nil
 	}
 	ts, cl := setupWalletSession(t, factory)
-	csrf := walletCSRF(t, cl, ts.URL)
-	if _, err := cl.PostForm(ts.URL+"/wallet/setup", url.Values{
+	csrf := grabCSRF(t, cl, ts.URL)
+	if _, err := cl.PostForm(ts.URL+"/wallet/btc/setup", url.Values{
 		"csrf": {csrf}, "network": {"testnet"}, "mnemonic": {walletTestMnemonic},
 	}); err != nil {
 		t.Fatal(err)
 	}
-
-	resp, _ := cl.Get(ts.URL + "/wallet")
-	page := body(t, resp)
+	page := body(t, mustGetW(t, cl, ts.URL+"/wallet/btc"))
 	if !strings.Contains(page, "1.50000000") {
-		t.Fatalf("баланс 1.5 BTC не отображён (из 150000000 сат): %s", page)
+		t.Fatalf("баланс 1.5 BTC не отображён: %s", page)
 	}
 	if !strings.Contains(page, "abc") {
 		t.Fatal("транзакция истории не отображена")
 	}
 }
 
-// TestWalletSendFlow — полный путь отправки через стаб-бэкенд: preview показывает подтверждение
-// с получателем/суммой/комиссией; confirm броадкастит и возвращает txid.
-func TestWalletSendFlow(t *testing.T) {
-	recvScript, _ := testnetScript(t, false, 0) // адрес приёма 0 нашего кошелька
-	_, dest := testnetScript(t, false, 7)       // валидный testnet-адрес получателя
+// TestWalletBTCSendFlow — preview показывает подтверждение; confirm броадкастит и возвращает txid.
+func TestWalletBTCSendFlow(t *testing.T) {
+	recvScript, _ := testnetScript(t, false, 0)
+	_, dest := testnetScript(t, false, 7)
 	var h chainhash.Hash
 	h[0] = 0xAB
 	utxo := btc.UTXO{OutPoint: wire.OutPoint{Hash: h, Index: 0}, Value: 500_000, PkScript: recvScript}
@@ -301,43 +264,36 @@ func TestWalletSendFlow(t *testing.T) {
 		return btc.NewStubChain(btc.Balance{Confirmed: 500_000}, nil, []btc.UTXO{utxo}), nil
 	}
 	ts, cl := setupWalletSession(t, factory)
-	csrf := walletCSRF(t, cl, ts.URL)
-	if _, err := cl.PostForm(ts.URL+"/wallet/setup", url.Values{
+	csrf := grabCSRF(t, cl, ts.URL)
+	if _, err := cl.PostForm(ts.URL+"/wallet/btc/setup", url.Values{
 		"csrf": {csrf}, "network": {"testnet"}, "mnemonic": {walletTestMnemonic},
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	// preview → экран подтверждения
-	resp, err := cl.PostForm(ts.URL+"/wallet/send", url.Values{
+	resp, err := cl.PostForm(ts.URL+"/wallet/btc/send", url.Values{
 		"csrf": {csrf}, "to": {dest}, "amount": {"0.001"}, "fee_rate": {"2"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	page := body(t, resp)
-	if !strings.Contains(page, "Подтвердите отправку") {
-		t.Fatalf("нет экрана подтверждения: %s", page)
-	}
-	if !strings.Contains(page, dest) || !strings.Contains(page, "0.00100000") {
-		t.Fatalf("подтверждение без получателя/суммы: %s", page)
+	if page := body(t, resp); !strings.Contains(page, "Подтвердите отправку") || !strings.Contains(page, dest) || !strings.Contains(page, "0.00100000") {
+		t.Fatalf("нет экрана подтверждения с получателем/суммой: %s", page)
 	}
 
-	// confirm → броадкаст, успех с txid
-	resp, err = cl.PostForm(ts.URL+"/wallet/send/confirm", url.Values{
+	resp, err = cl.PostForm(ts.URL+"/wallet/btc/send/confirm", url.Values{
 		"csrf": {csrf}, "to": {dest}, "amount_sat": {"100000"}, "fee_rate": {"2"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	page = body(t, resp)
-	if !strings.Contains(page, "Отправлено. TxID:") {
+	if page := body(t, resp); !strings.Contains(page, "Отправлено. TxID:") {
 		t.Fatalf("нет подтверждения отправки с txid: %s", page)
 	}
 }
 
-// TestWalletSendRejectsBadAddress — отправка на адрес чужой сети отклоняется на preview.
-func TestWalletSendRejectsBadAddress(t *testing.T) {
+// TestWalletBTCSendRejectsBadAddress — отправка на адрес чужой сети отклоняется на preview.
+func TestWalletBTCSendRejectsBadAddress(t *testing.T) {
 	recvScript, _ := testnetScript(t, false, 0)
 	var h chainhash.Hash
 	h[0] = 0xCD
@@ -346,11 +302,11 @@ func TestWalletSendRejectsBadAddress(t *testing.T) {
 		return btc.NewStubChain(btc.Balance{Confirmed: 500_000}, nil, []btc.UTXO{utxo}), nil
 	}
 	ts, cl := setupWalletSession(t, factory)
-	csrf := walletCSRF(t, cl, ts.URL)
-	cl.PostForm(ts.URL+"/wallet/setup", url.Values{
+	csrf := grabCSRF(t, cl, ts.URL)
+	cl.PostForm(ts.URL+"/wallet/btc/setup", url.Values{
 		"csrf": {csrf}, "network": {"testnet"}, "mnemonic": {walletTestMnemonic},
 	})
-	resp, err := cl.PostForm(ts.URL+"/wallet/send", url.Values{
+	resp, err := cl.PostForm(ts.URL+"/wallet/btc/send", url.Values{
 		"csrf": {csrf}, "to": {"bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"}, // mainnet
 		"amount": {"0.001"}, "fee_rate": {"2"},
 	})
@@ -359,5 +315,67 @@ func TestWalletSendRejectsBadAddress(t *testing.T) {
 	}
 	if page := body(t, resp); strings.Contains(page, "Подтвердите отправку") {
 		t.Fatal("mainnet-адрес принят в testnet-отправке")
+	}
+}
+
+// TestWalletXMRFlow — настройка XMR через мок-ноду (create показывает сид один раз), баланс/адрес,
+// отправка с подтверждением, повторный показ сида за re-auth.
+func TestWalletXMRFlow(t *testing.T) {
+	ts, cl := setupWalletSessionXMR(t, mockMoneroRPC(t))
+	csrf := grabCSRF(t, cl, ts.URL)
+
+	if !strings.Contains(body(t, mustGetW(t, cl, ts.URL+"/wallet/xmr/setup")), "Настроить XMR-кошелёк") {
+		t.Fatal("нет формы настройки XMR")
+	}
+	// create → сид один раз
+	resp, err := cl.PostForm(ts.URL+"/wallet/xmr/setup", url.Values{
+		"csrf": {csrf}, "network": {"stagenet"}, "wallet_file": {"w"}, "wallet_pass": {"p"}, "mode": {"create"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if setup := body(t, resp); !strings.Contains(setup, "Запишите сид-фразу Monero") || !strings.Contains(setup, "sequence atlas unveil") {
+		t.Fatalf("сид Monero не показан один раз после создания: %s", setup)
+	}
+	// детальная страница: сид не повторяется, есть баланс/адрес
+	page := body(t, mustGetW(t, cl, ts.URL+"/wallet/xmr"))
+	if strings.Contains(page, "Запишите сид-фразу Monero") {
+		t.Fatal("сид Monero показан повторно на детальной странице")
+	}
+	if !strings.Contains(page, "2.000000000000") || !strings.Contains(page, "5primaryXMRaddress") {
+		t.Fatalf("XMR баланс/адрес не отображены: %s", page)
+	}
+
+	// preview → confirm
+	resp, err = cl.PostForm(ts.URL+"/wallet/xmr/send", url.Values{"csrf": {csrf}, "to": {"8recipientaddress"}, "amount": {"0.5"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := body(t, resp); !strings.Contains(p, "Подтвердите отправку XMR") || !strings.Contains(p, "0.500000000000") {
+		t.Fatalf("нет подтверждения XMR-отправки: %s", p)
+	}
+	resp, err = cl.PostForm(ts.URL+"/wallet/xmr/send/confirm", url.Values{"csrf": {csrf}, "to": {"8recipientaddress"}, "amount_pico": {"500000000000"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := body(t, resp); !strings.Contains(p, "xmrtxhash") {
+		t.Fatalf("нет txid после XMR-отправки: %s", p)
+	}
+
+	// повторный показ сида за re-auth
+	resp, err = cl.PostForm(ts.URL+"/wallet/xmr/seed", url.Values{"csrf": {csrf}, "password": {"login-pass"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := body(t, resp); !strings.Contains(p, "sequence atlas unveil") {
+		t.Fatalf("re-auth не раскрыл XMR-сид: %s", p)
+	}
+}
+
+// TestWalletXMRDisabled — без monero-rpc обзор сообщает о недоступности.
+func TestWalletXMRDisabled(t *testing.T) {
+	ts, cl := setupWalletSession(t, nil)
+	if !strings.Contains(body(t, mustGetW(t, cl, ts.URL+"/wallet")), "monero-wallet-rpc") {
+		t.Fatal("ожидалось сообщение о недоступности XMR")
 	}
 }
