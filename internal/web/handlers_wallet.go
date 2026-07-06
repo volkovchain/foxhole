@@ -10,38 +10,51 @@ import (
 	"strings"
 
 	"foxhole/internal/contour"
+	"foxhole/internal/crypto"
 	"foxhole/internal/wallet"
 	"foxhole/internal/wallet/btc"
 
 	"rsc.io/qr"
 )
 
-// walletView — модель раздела «Кошелёк» (пока только BTC; XMR — Этап 3).
+// walletView — общая модель раздела «Кошелёк». Page выбирает, что рендерит шаблон:
+// "overview" — список кошельков; "btc"/"xmr" — детальная страница/поток создания одного кошелька.
 type walletView struct {
-	NeedsSetup bool     // кошелёк ещё не сконфигурирован — показать форму создания/импорта
-	Networks   []string // варианты сети для формы
+	Page       string // overview | btc | xmr
+	BTCSummary walletSummary
+	XMRSummary walletSummary
+	BTC        *btcView
+	XMR        *xmrView
+}
 
-	HasBTC      bool
-	Network     string
-	ReceiveAddr string        // текущий адрес приёма (bech32, lowercase)
-	ReceiveQR   template.HTML // inline-SVG QR адреса (CSP-safe, без внешних ресурсов)
-	Balance     string        // подтверждённый баланс в BTC (из int64 сатоши)
+// walletSummary — строка обзора одного кошелька.
+type walletSummary struct {
+	Configured bool
+	Available  bool // применимо к XMR: задан ли monero-wallet-rpc
+	Network    string
+	Balance    string // отформатированный баланс ("" если неизвестен)
+	Status     string // человекочитаемый статус
+	Link       string // куда ведёт карточка (детали или setup)
+}
 
-	Backend      string // "offline" | "neutrino"
+// btcView — модель страницы BTC-кошелька (детали / setup / показ сида / подтверждение отправки).
+type btcView struct {
+	Configured   bool
+	Network      string
+	Networks     []string
+	ReceiveAddr  string
+	ReceiveQR    template.HTML
+	Balance      string
+	Backend      string
 	Synced       bool
 	Height       int32
-	Experimental bool // бэкенд neutrino: баланс/история НЕ верифицированы (см. neutrino.go)
+	Experimental bool
+	History      []txnRow
 
-	History []txnRow
-
-	// ShowMnemonic — сид, показываемый ОДИН РАЗ сразу после генерации (для бэкапа). Пусто иначе.
-	ShowMnemonic string
-
-	// Confirm — данные экрана подтверждения отправки (!= nil ⇒ показать подтверждение вместо форм).
-	Confirm *sendConfirm
-
-	// XMR — раздел Monero (nil ⇒ не показывать; заполняется, если задан monero-wallet-rpc).
-	XMR *xmrView
+	Confirm      *sendConfirm // != nil ⇒ экран подтверждения отправки
+	Setup        bool         // ⇒ форма создания/импорта
+	SeedForm     bool         // ⇒ форма повторного ввода пароля для показа сида
+	ShowMnemonic string       // сид: один раз после создания ЛИБО после успешного re-auth
 }
 
 // sendConfirm — предпросмотр отправки для явного подтверждения получателя/суммы/комиссии.
@@ -50,22 +63,21 @@ type sendConfirm struct {
 	AmountBTC string
 	FeeBTC    string
 	TotalBTC  string
-	AmountSat int64 // переносится в скрытом поле формы подтверждения (без повторного парсинга дробей)
+	AmountSat int64
 	FeeRateVB int64
 }
 
-// txnRow — строка истории для шаблона (суммы отформатированы из сатоши, без float).
+// txnRow — строка истории (суммы отформатированы из сатоши, без float).
 type txnRow struct {
 	TxID          string
-	Amount        string // знаковый BTC
+	Amount        string
 	Incoming      bool
 	Confirmations int32
 }
 
 const satPerBTC int64 = 100_000_000
 
-// formatBTC форматирует сумму в сатоши как строку BTC с 8 знаками, целочисленно (без float —
-// инвариант средств). Знак сохраняется.
+// formatBTC форматирует сумму в сатоши как строку BTC с 8 знаками, целочисленно (без float).
 func formatBTC(sat int64) string {
 	neg := sat < 0
 	if neg {
@@ -78,8 +90,8 @@ func formatBTC(sat int64) string {
 	return s
 }
 
-// qrSVG рендерит адрес как inline-SVG QR. Разметку строим сами из проверенного bech32-адреса —
-// внешних запросов нет (CSP не нарушается). Пустая строка при ошибке кодирования.
+// qrSVG рендерит данные как inline-SVG QR (CSP-safe: разметка строится локально, без внешних
+// запросов). Пустая строка при ошибке кодирования.
 func qrSVG(data string) template.HTML {
 	code, err := qr.Encode(data, qr.M)
 	if err != nil {
@@ -102,9 +114,12 @@ func qrSVG(data string) template.HTML {
 	return template.HTML(b.String()) //nolint:gosec — разметка построена локально из проверенного адреса
 }
 
+// renderWallet рендерит страницу раздела с заданной моделью/ошибкой/флешем.
+func (s *Server) renderWallet(w http.ResponseWriter, csrf string, wv *walletView, errMsg, flash string) {
+	s.html(w, "wallet", viewData{Authed: true, CSRF: csrf, Wallet: wv, Error: errMsg, Flash: flash})
+}
+
 // startWalletLocked (под)нимает BTC-сервис текущей сессии, если кошелёк сконфигурирован.
-// Держит s.mu (вызывается из establishLocked и после setup). Ошибку бэкенда логируем без секретов
-// и деградируем на offline, чтобы адреса приёма продолжали работать.
 func (s *Server) startWalletLocked() {
 	s.btcSvc = nil
 	if s.sess == nil || !s.sess.Wallet().HasBTC() {
@@ -134,57 +149,106 @@ func (s *Server) startWalletLocked() {
 	s.btcSvc = svc
 }
 
-// handleWallet — страница раздела «Кошелёк»: форма создания (если не настроен) либо баланс/приём/история.
-func (s *Server) handleWallet(w http.ResponseWriter, r *http.Request) {
+// --- обзор ---
+
+// handleWalletOverview — список кошельков (BTC, XMR) со сводкой; ссылки на детали/создание.
+func (s *Server) handleWalletOverview(w http.ResponseWriter, r *http.Request) {
 	s.withSession(w, r, func(sess *contour.Session, csrf string) {
-		s.html(w, "wallet", viewData{Authed: true, CSRF: csrf, Wallet: s.walletViewLocked(sess, "")})
+		wv := &walletView{Page: "overview", BTCSummary: s.btcSummaryLocked(sess), XMRSummary: s.xmrSummaryLocked(sess)}
+		s.renderWallet(w, csrf, wv, "", "")
 	})
 }
 
-// walletViewLocked собирает модель раздела. Держит s.mu (через withSession). showMnemonic!=""
-// показывается один раз после генерации.
-func (s *Server) walletViewLocked(sess *contour.Session, showMnemonic string) *walletView {
-	wv := &walletView{Networks: []string{"testnet", "mainnet"}, ShowMnemonic: showMnemonic}
-	wv.XMR = s.xmrViewLocked(sess)
+func (s *Server) btcSummaryLocked(sess *contour.Session) walletSummary {
+	sum := walletSummary{Available: true, Link: "/wallet/btc/setup", Status: "не настроен"}
 	if !sess.Wallet().HasBTC() {
-		wv.NeedsSetup = true
-		return wv
+		return sum
 	}
+	sum.Configured = true
+	sum.Link = "/wallet/btc"
 	net, _ := sess.Wallet().BTCNetwork()
-	wv.HasBTC = true
-	wv.Network = string(net)
-	if addr, err := sess.Wallet().CurrentReceiveAddress(); err == nil {
-		wv.ReceiveAddr = addr
-		wv.ReceiveQR = qrSVG(strings.ToUpper(addr)) // uppercase → компактный alphanumeric-QR
-	}
-	wv.Backend = "offline"
+	sum.Network = string(net)
+	sum.Status = "offline"
 	if s.btcSvc != nil {
 		st := s.btcSvc.Status()
-		wv.Backend = st.Backend
-		wv.Synced = st.Synced
-		wv.Height = st.Height
-		wv.Experimental = st.Backend == "neutrino"
+		sum.Status = st.Backend
+		if st.Synced {
+			sum.Status = fmt.Sprintf("%s · синхронизирован", st.Backend)
+			if bal, err := s.btcSvc.Balance(); err == nil {
+				sum.Balance = formatBTC(bal.Confirmed)
+			}
+		} else if st.Backend == "offline" {
+			sum.Status = "offline (баланс недоступен)"
+		} else {
+			sum.Status = st.Backend + " · синхронизация…"
+		}
+	}
+	return sum
+}
+
+// --- BTC: детальная страница ---
+
+// btcViewLocked собирает данные детальной страницы BTC (баланс/приём/история).
+func (s *Server) btcViewLocked(sess *contour.Session) *btcView {
+	v := &btcView{Configured: true, Networks: []string{"testnet", "mainnet"}}
+	net, _ := sess.Wallet().BTCNetwork()
+	v.Network = string(net)
+	if addr, err := sess.Wallet().CurrentReceiveAddress(); err == nil {
+		v.ReceiveAddr = addr
+		v.ReceiveQR = qrSVG(strings.ToUpper(addr)) // uppercase → компактный alphanumeric-QR
+	}
+	v.Backend = "offline"
+	if s.btcSvc != nil {
+		st := s.btcSvc.Status()
+		v.Backend, v.Synced, v.Height = st.Backend, st.Synced, st.Height
+		v.Experimental = st.Backend == "neutrino"
 		if bal, err := s.btcSvc.Balance(); err == nil {
-			wv.Balance = formatBTC(bal.Confirmed)
+			v.Balance = formatBTC(bal.Confirmed)
 		}
 		if hist, err := s.btcSvc.History(); err == nil {
 			for _, t := range hist {
-				wv.History = append(wv.History, txnRow{
+				v.History = append(v.History, txnRow{
 					TxID: t.TxID, Amount: formatBTC(t.AmountSat),
 					Incoming: t.AmountSat >= 0, Confirmations: t.Confirmations,
 				})
 			}
 		}
 	}
-	return wv
+	return v
 }
 
-// handleWalletSetup создаёт BTC-кошелёк: импорт своей BIP39-фразы или генерация новой. При
-// генерации фраза показывается ОДИН РАЗ для бэкапа (это master-секрет — под DEK, под duress-erase).
-func (s *Server) handleWalletSetup(w http.ResponseWriter, r *http.Request) {
+// handleWalletBTC — детальная страница BTC-кошелька. Не настроен → на setup.
+func (s *Server) handleWalletBTC(w http.ResponseWriter, r *http.Request) {
+	s.withSession(w, r, func(sess *contour.Session, csrf string) {
+		if !sess.Wallet().HasBTC() {
+			redirect(w, r, "/wallet/btc/setup")
+			return
+		}
+		s.renderWallet(w, csrf, &walletView{Page: "btc", BTC: s.btcViewLocked(sess)}, "", "")
+	})
+}
+
+// handleWalletBTCSetupForm — страница создания/импорта BTC-кошелька.
+func (s *Server) handleWalletBTCSetupForm(w http.ResponseWriter, r *http.Request) {
 	s.withSession(w, r, func(sess *contour.Session, csrf string) {
 		if sess.Wallet().HasBTC() {
-			redirect(w, r, "/wallet")
+			redirect(w, r, "/wallet/btc")
+			return
+		}
+		s.renderWallet(w, csrf, &walletView{Page: "btc", BTC: &btcView{Setup: true, Networks: []string{"testnet", "mainnet"}}}, "", "")
+	})
+}
+
+func (s *Server) btcSetupError(w http.ResponseWriter, csrf, msg string) {
+	s.renderWallet(w, csrf, &walletView{Page: "btc", BTC: &btcView{Setup: true, Networks: []string{"testnet", "mainnet"}}}, msg, "")
+}
+
+// handleWalletBTCSetup создаёт (генерация) или импортирует BTC-кошелёк. При генерации сид
+// показывается один раз для бэкапа.
+func (s *Server) handleWalletBTCSetup(w http.ResponseWriter, r *http.Request) {
+	s.withSession(w, r, func(sess *contour.Session, csrf string) {
+		if sess.Wallet().HasBTC() {
+			redirect(w, r, "/wallet/btc")
 			return
 		}
 		net := btc.Testnet
@@ -196,28 +260,131 @@ func (s *Server) handleWalletSetup(w http.ResponseWriter, r *http.Request) {
 		if mnemonic == "" {
 			m, err := btc.NewMnemonic(128)
 			if err != nil {
-				s.walletSetupError(w, sess, csrf, "не удалось сгенерировать сид: "+err.Error())
+				s.btcSetupError(w, csrf, "не удалось сгенерировать сид: "+err.Error())
 				return
 			}
 			mnemonic, generated = m, m
 		}
 		if err := sess.Wallet().InitBTC(mnemonic, net); err != nil {
-			s.walletSetupError(w, sess, csrf, friendlyErr(err))
+			s.btcSetupError(w, csrf, friendlyErr(err))
 			return
 		}
 		s.startWalletLocked()
-		// Показываем сгенерированный сид один раз (для бэкапа). При импорте своей фразы не показываем.
-		s.html(w, "wallet", viewData{Authed: true, CSRF: csrf, Wallet: s.walletViewLocked(sess, generated)})
+		bv := s.btcViewLocked(sess)
+		bv.ShowMnemonic = generated // при импорте своей фразы — пусто (не показываем)
+		s.renderWallet(w, csrf, &walletView{Page: "btc", BTC: bv}, "", "BTC-кошелёк настроен.")
 	})
 }
 
-func (s *Server) walletSetupError(w http.ResponseWriter, sess *contour.Session, csrf, msg string) {
-	wv := s.walletViewLocked(sess, "")
-	s.html(w, "wallet", viewData{Authed: true, CSRF: csrf, Wallet: wv, Error: msg})
+// handleWalletBTCNewAddress выдаёт свежий адрес приёма (продвигает HD-индекс, защита от reuse).
+func (s *Server) handleWalletBTCNewAddress(w http.ResponseWriter, r *http.Request) {
+	s.withSession(w, r, func(sess *contour.Session, _ string) {
+		if !sess.Wallet().HasBTC() {
+			redirect(w, r, "/wallet/btc")
+			return
+		}
+		var err error
+		if s.btcSvc != nil {
+			_, err = s.btcSvc.NewReceiveAddress()
+		} else {
+			_, err = sess.Wallet().NewReceiveAddress()
+		}
+		if err != nil {
+			log.Printf("wallet: новый адрес приёма: %v", err)
+		}
+		redirect(w, r, "/wallet/btc")
+	})
 }
 
-// parseBTCAmount переводит строку суммы в BTC («0.001») в сатоши БЕЗ float (строковый разбор
-// целой и дробной частей ≤8 знаков) — деньги только целочисленно.
+// --- BTC: отправка ---
+
+func (s *Server) handleWalletBTCSendPreview(w http.ResponseWriter, r *http.Request) {
+	s.withSession(w, r, func(sess *contour.Session, csrf string) {
+		if !sess.Wallet().HasBTC() || s.btcSvc == nil {
+			redirect(w, r, "/wallet/btc")
+			return
+		}
+		to := strings.TrimSpace(r.PostFormValue("to"))
+		amountSat, err := parseBTCAmount(r.PostFormValue("amount"))
+		if err != nil {
+			s.renderWallet(w, csrf, &walletView{Page: "btc", BTC: s.btcViewLocked(sess)}, err.Error(), "")
+			return
+		}
+		feeVB := int64(atoiOr(r.PostFormValue("fee_rate"), 2))
+		built, err := s.btcSvc.PrepareSend(to, amountSat, feeRatePerKB(r.PostFormValue("fee_rate")))
+		if err != nil {
+			s.renderWallet(w, csrf, &walletView{Page: "btc", BTC: s.btcViewLocked(sess)}, friendlyErr(err), "")
+			return
+		}
+		bv := s.btcViewLocked(sess)
+		bv.Confirm = &sendConfirm{
+			To: to, AmountBTC: formatBTC(amountSat), FeeBTC: formatBTC(built.FeeSat),
+			TotalBTC: formatBTC(amountSat + built.FeeSat), AmountSat: amountSat, FeeRateVB: feeVB,
+		}
+		s.renderWallet(w, csrf, &walletView{Page: "btc", BTC: bv}, "", "")
+	})
+}
+
+func (s *Server) handleWalletBTCSendConfirm(w http.ResponseWriter, r *http.Request) {
+	s.withSession(w, r, func(sess *contour.Session, csrf string) {
+		if !sess.Wallet().HasBTC() || s.btcSvc == nil {
+			redirect(w, r, "/wallet/btc")
+			return
+		}
+		to := strings.TrimSpace(r.PostFormValue("to"))
+		amountSat, err := strconv.ParseInt(r.PostFormValue("amount_sat"), 10, 64)
+		if err != nil || amountSat <= 0 {
+			s.renderWallet(w, csrf, &walletView{Page: "btc", BTC: s.btcViewLocked(sess)}, "неверная сумма", "")
+			return
+		}
+		built, err := s.btcSvc.Send(to, amountSat, feeRatePerKB(r.PostFormValue("fee_rate")))
+		if err != nil {
+			s.renderWallet(w, csrf, &walletView{Page: "btc", BTC: s.btcViewLocked(sess)}, friendlyErr(err), "")
+			return
+		}
+		s.renderWallet(w, csrf, &walletView{Page: "btc", BTC: s.btcViewLocked(sess)}, "", "Отправлено. TxID: "+built.TxID)
+	})
+}
+
+// --- BTC: показ сид-фразы за re-auth ---
+
+// handleWalletBTCSeedForm — форма повторного ввода пароля входа перед показом сида.
+func (s *Server) handleWalletBTCSeedForm(w http.ResponseWriter, r *http.Request) {
+	s.withSession(w, r, func(sess *contour.Session, csrf string) {
+		if !sess.Wallet().HasBTC() {
+			redirect(w, r, "/wallet/btc")
+			return
+		}
+		s.renderWallet(w, csrf, &walletView{Page: "btc", BTC: &btcView{Configured: true, SeedForm: true}}, "", "")
+	})
+}
+
+// handleWalletBTCSeedReveal сверяет пароль входа и показывает сид (master-ключ) при успехе.
+func (s *Server) handleWalletBTCSeedReveal(w http.ResponseWriter, r *http.Request) {
+	s.withSession(w, r, func(sess *contour.Session, csrf string) {
+		if !sess.Wallet().HasBTC() {
+			redirect(w, r, "/wallet/btc")
+			return
+		}
+		pw := []byte(r.PostFormValue("password"))
+		ok := sess.VerifyLoginPassword(pw)
+		crypto.Zero(pw)
+		if !ok {
+			s.renderWallet(w, csrf, &walletView{Page: "btc", BTC: &btcView{Configured: true, SeedForm: true}}, "неверный пароль", "")
+			return
+		}
+		bw, err := sess.Wallet().BTC()
+		if err != nil {
+			redirect(w, r, "/wallet/btc")
+			return
+		}
+		s.renderWallet(w, csrf, &walletView{Page: "btc", BTC: &btcView{Configured: true, ShowMnemonic: bw.Mnemonic}}, "", "")
+	})
+}
+
+// --- helpers ---
+
+// parseBTCAmount переводит строку суммы в BTC («0.001») в сатоши БЕЗ float.
 func parseBTCAmount(s string) (int64, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -255,77 +422,4 @@ func feeRatePerKB(form string) int64 {
 		vb = 1
 	}
 	return vb * 1000
-}
-
-// handleWalletSendPreview строит и подписывает транзакцию (без броадкаста) и показывает экран
-// подтверждения с явными получателем/суммой/комиссией.
-func (s *Server) handleWalletSendPreview(w http.ResponseWriter, r *http.Request) {
-	s.withSession(w, r, func(sess *contour.Session, csrf string) {
-		if !sess.Wallet().HasBTC() || s.btcSvc == nil {
-			redirect(w, r, "/wallet")
-			return
-		}
-		to := strings.TrimSpace(r.PostFormValue("to"))
-		amountSat, err := parseBTCAmount(r.PostFormValue("amount"))
-		if err != nil {
-			s.walletSetupError(w, sess, csrf, err.Error())
-			return
-		}
-		feeVB := int64(atoiOr(r.PostFormValue("fee_rate"), 2))
-		built, err := s.btcSvc.PrepareSend(to, amountSat, feeRatePerKB(r.PostFormValue("fee_rate")))
-		if err != nil {
-			s.walletSetupError(w, sess, csrf, friendlyErr(err))
-			return
-		}
-		wv := s.walletViewLocked(sess, "")
-		wv.Confirm = &sendConfirm{
-			To: to, AmountBTC: formatBTC(amountSat), FeeBTC: formatBTC(built.FeeSat),
-			TotalBTC: formatBTC(amountSat + built.FeeSat), AmountSat: amountSat, FeeRateVB: feeVB,
-		}
-		s.html(w, "wallet", viewData{Authed: true, CSRF: csrf, Wallet: wv})
-	})
-}
-
-// handleWalletSendConfirm перестраивает, подписывает и БРОАДКАСТИТ транзакцию через Tor.
-func (s *Server) handleWalletSendConfirm(w http.ResponseWriter, r *http.Request) {
-	s.withSession(w, r, func(sess *contour.Session, csrf string) {
-		if !sess.Wallet().HasBTC() || s.btcSvc == nil {
-			redirect(w, r, "/wallet")
-			return
-		}
-		to := strings.TrimSpace(r.PostFormValue("to"))
-		amountSat, err := strconv.ParseInt(r.PostFormValue("amount_sat"), 10, 64)
-		if err != nil || amountSat <= 0 {
-			s.walletSetupError(w, sess, csrf, "неверная сумма")
-			return
-		}
-		built, err := s.btcSvc.Send(to, amountSat, feeRatePerKB(r.PostFormValue("fee_rate")))
-		if err != nil {
-			s.walletSetupError(w, sess, csrf, friendlyErr(err))
-			return
-		}
-		wv := s.walletViewLocked(sess, "")
-		s.html(w, "wallet", viewData{Authed: true, CSRF: csrf, Wallet: wv,
-			Flash: "Отправлено. TxID: " + built.TxID})
-	})
-}
-
-// handleWalletNewAddress выдаёт свежий адрес приёма (продвигает HD-индекс, защита от reuse).
-func (s *Server) handleWalletNewAddress(w http.ResponseWriter, r *http.Request) {
-	s.withSession(w, r, func(sess *contour.Session, _ string) {
-		if !sess.Wallet().HasBTC() {
-			redirect(w, r, "/wallet")
-			return
-		}
-		var err error
-		if s.btcSvc != nil {
-			_, err = s.btcSvc.NewReceiveAddress()
-		} else {
-			_, err = sess.Wallet().NewReceiveAddress()
-		}
-		if err != nil {
-			log.Printf("wallet: новый адрес приёма: %v", err)
-		}
-		redirect(w, r, "/wallet")
-	})
 }

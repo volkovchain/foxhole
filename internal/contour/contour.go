@@ -376,6 +376,19 @@ func (s *Session) Wallet() *wallet.Store { return s.wlt }
 // IsDuress сообщает, является ли сессия подменной (открыта duress-паролём).
 func (s *Session) IsDuress() bool { return s.duress }
 
+// VerifyLoginPassword проверяет, что pw — это пароль, которым открыта текущая сессия (для re-auth
+// перед показом сид-фразы кошелька — master-ключа к средствам). Сверяется со слотом keystore без
+// side-effect'ов: НИКОГДА не запускает crypto-erase (в отличие от Unlock) — ввод duress-пароля
+// здесь просто вернёт false, данные не трогаются. pw используется синхронно; вызывающий затирает.
+func (s *Session) VerifyLoginPassword(pw []byte) bool {
+	res, dek := s.ks.Unlock(pw)
+	if dek != nil {
+		crypto.Zero(dek)
+	}
+	// Normal ⇒ pw открыл login-слот (= пароль текущей сессии). Duress/Wrong ⇒ отказ.
+	return res == crypto.Normal
+}
+
 // HasDecoy сообщает, включён ли для контура подставной decoy (формат keystore v2).
 func (s *Session) HasDecoy() bool { return s.ks.HasDecoy() }
 

@@ -170,15 +170,27 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /nick", s.requireAuth(s.handleNickForm))
 	mux.HandleFunc("POST /nick/gen", s.requireAuth(s.handleNickGen))
 
-	mux.HandleFunc("GET /wallet", s.requireAuth(s.handleWallet))
-	mux.HandleFunc("POST /wallet/setup", s.requireAuth(s.handleWalletSetup))
-	mux.HandleFunc("POST /wallet/receive", s.requireAuth(s.handleWalletNewAddress))
-	mux.HandleFunc("POST /wallet/send", s.requireAuth(s.handleWalletSendPreview))
-	mux.HandleFunc("POST /wallet/send/confirm", s.requireAuth(s.handleWalletSendConfirm))
+	// Раздел «Кошелёк»: обзор-список → отдельная страница каждого кошелька → отдельный поток
+	// создания/импорта. Показ сид-фразы — за повторным вводом пароля входа (re-auth).
+	mux.HandleFunc("GET /wallet", s.requireAuth(s.handleWalletOverview))
+	// BTC
+	mux.HandleFunc("GET /wallet/btc", s.requireAuth(s.handleWalletBTC))
+	mux.HandleFunc("GET /wallet/btc/setup", s.requireAuth(s.handleWalletBTCSetupForm))
+	mux.HandleFunc("POST /wallet/btc/setup", s.requireAuth(s.handleWalletBTCSetup))
+	mux.HandleFunc("POST /wallet/btc/receive", s.requireAuth(s.handleWalletBTCNewAddress))
+	mux.HandleFunc("POST /wallet/btc/send", s.requireAuth(s.handleWalletBTCSendPreview))
+	mux.HandleFunc("POST /wallet/btc/send/confirm", s.requireAuth(s.handleWalletBTCSendConfirm))
+	mux.HandleFunc("GET /wallet/btc/seed", s.requireAuth(s.handleWalletBTCSeedForm))
+	mux.HandleFunc("POST /wallet/btc/seed", s.requireAuth(s.handleWalletBTCSeedReveal))
+	// XMR
+	mux.HandleFunc("GET /wallet/xmr", s.requireAuth(s.handleWalletXMR))
+	mux.HandleFunc("GET /wallet/xmr/setup", s.requireAuth(s.handleWalletXMRSetupForm))
 	mux.HandleFunc("POST /wallet/xmr/setup", s.requireAuth(s.handleWalletXMRSetup))
 	mux.HandleFunc("POST /wallet/xmr/receive", s.requireAuth(s.handleWalletXMRNewAddress))
 	mux.HandleFunc("POST /wallet/xmr/send", s.requireAuth(s.handleWalletXMRSendPreview))
 	mux.HandleFunc("POST /wallet/xmr/send/confirm", s.requireAuth(s.handleWalletXMRSendConfirm))
+	mux.HandleFunc("GET /wallet/xmr/seed", s.requireAuth(s.handleWalletXMRSeedForm))
+	mux.HandleFunc("POST /wallet/xmr/seed", s.requireAuth(s.handleWalletXMRSeedReveal))
 
 	mux.HandleFunc("GET /settings", s.requireAuth(s.handleSettings))
 	mux.HandleFunc("POST /settings/passwd", s.requireAuth(s.handlePasswd))

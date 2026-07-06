@@ -8,34 +8,35 @@ import (
 	"strings"
 
 	"foxhole/internal/contour"
+	"foxhole/internal/crypto"
 	"foxhole/internal/wallet"
 	"foxhole/internal/wallet/xmr"
 )
 
-// xmrView — модель раздела Monero на странице /wallet.
+// xmrView — модель страницы XMR-кошелька (детали / setup / показ сида / подтверждение отправки).
 type xmrView struct {
-	Available  bool // задан monero-wallet-rpc (иначе секция сообщает о недоступности)
-	NeedsSetup bool // кошелёк ещё не сконфигурирован в Store
+	Available  bool // задан monero-wallet-rpc (иначе — раздел недоступен)
+	Configured bool // кошелёк настроен в Store
 	Opened     bool // кошелёк открыт на ноде (xmrSvc активен)
 	Networks   []string
 	Network    string
 
-	Balance     string // разблокированный баланс, XMR (из piconero)
+	Balance     string // разблокированный баланс, XMR
 	Total       string // общий баланс, XMR
 	ReceiveAddr string
 	ReceiveQR   template.HTML
 	History     []xmrTxnRow
 
-	Confirm *xmrSendConfirm
-	Err     string // ошибка RPC (нода недоступна и т.п.) — показать в секции, не роняя страницу
-
-	// ShowMnemonic — 25-словный сид, показываемый ОДИН РАЗ сразу после создания кошелька (бэкап).
-	ShowMnemonic string
+	Confirm      *xmrSendConfirm // != nil ⇒ экран подтверждения отправки
+	Setup        bool            // ⇒ форма создания/импорта
+	SeedForm     bool            // ⇒ форма повторного ввода пароля для показа сида
+	ShowMnemonic string          // 25-словный сид: один раз после создания ЛИБО после re-auth
+	Err          string          // ошибка RPC (нода недоступна) — показать, не роняя страницу
 }
 
 type xmrTxnRow struct {
 	TxID          string
-	Amount        string // XMR
+	Amount        string
 	Incoming      bool
 	Confirmations uint64
 }
@@ -46,7 +47,7 @@ type xmrSendConfirm struct {
 	AmountPico uint64
 }
 
-// startXMRLocked открывает XMR-кошелёк на monero-wallet-rpc, если он сконфигурирован. Держит s.mu.
+// startXMRLocked открывает XMR-кошелёк на monero-wallet-rpc, если он сконфигурирован.
 func (s *Server) startXMRLocked() {
 	s.xmrSvc = nil
 	if s.moneroRPCAddr == "" || s.sess == nil || !s.sess.Wallet().HasXMR() {
@@ -61,17 +62,37 @@ func (s *Server) startXMRLocked() {
 	s.xmrSvc = svc
 }
 
-// xmrViewLocked собирает модель XMR-раздела (держит s.mu через withSession).
-func (s *Server) xmrViewLocked(sess *contour.Session) *xmrView {
-	v := &xmrView{Networks: []string{"stagenet", "mainnet"}}
+// --- обзор ---
+
+func (s *Server) xmrSummaryLocked(sess *contour.Session) walletSummary {
 	if s.moneroRPCAddr == "" {
-		return v // Available=false
+		return walletSummary{Available: false, Status: "нода не настроена (monero-wallet-rpc)"}
 	}
-	v.Available = true
+	sum := walletSummary{Available: true, Link: "/wallet/xmr/setup", Status: "не настроен"}
 	if !sess.Wallet().HasXMR() {
-		v.NeedsSetup = true
-		return v
+		return sum
 	}
+	sum.Configured = true
+	sum.Link = "/wallet/xmr"
+	if xw, err := sess.Wallet().XMR(); err == nil {
+		sum.Network = xw.Network
+	}
+	if s.xmrSvc == nil {
+		sum.Status = "не открыт (нода недоступна?)"
+		return sum
+	}
+	sum.Status = "открыт"
+	if bal, err := s.xmrSvc.Balance(); err == nil {
+		sum.Balance = xmr.FormatXMR(bal.Unlocked)
+	}
+	return sum
+}
+
+// --- XMR: детальная страница ---
+
+// xmrViewLocked собирает данные детальной страницы XMR (баланс/приём/история).
+func (s *Server) xmrViewLocked(sess *contour.Session) *xmrView {
+	v := &xmrView{Available: true, Configured: true, Networks: []string{"stagenet", "mainnet"}}
 	if xw, err := sess.Wallet().XMR(); err == nil {
 		v.Network = xw.Network
 	}
@@ -101,110 +122,181 @@ func (s *Server) xmrViewLocked(sess *contour.Session) *xmrView {
 	return v
 }
 
-// handleWalletXMRSetup создаёт/открывает XMR-кошелёк. Валидирует open_wallet на ноде ДО
-// сохранения в Store (не персистим неоткрываемую конфигурацию).
+// handleWalletXMR — детальная страница XMR-кошелька.
+func (s *Server) handleWalletXMR(w http.ResponseWriter, r *http.Request) {
+	s.withSession(w, r, func(sess *contour.Session, csrf string) {
+		if s.moneroRPCAddr == "" {
+			s.renderWallet(w, csrf, &walletView{Page: "xmr", XMR: &xmrView{Available: false}}, "", "")
+			return
+		}
+		if !sess.Wallet().HasXMR() {
+			redirect(w, r, "/wallet/xmr/setup")
+			return
+		}
+		s.renderWallet(w, csrf, &walletView{Page: "xmr", XMR: s.xmrViewLocked(sess)}, "", "")
+	})
+}
+
+// handleWalletXMRSetupForm — страница создания/импорта XMR-кошелька.
+func (s *Server) handleWalletXMRSetupForm(w http.ResponseWriter, r *http.Request) {
+	s.withSession(w, r, func(sess *contour.Session, csrf string) {
+		if s.moneroRPCAddr == "" {
+			s.renderWallet(w, csrf, &walletView{Page: "xmr", XMR: &xmrView{Available: false}}, "", "")
+			return
+		}
+		if sess.Wallet().HasXMR() {
+			redirect(w, r, "/wallet/xmr")
+			return
+		}
+		s.renderWallet(w, csrf, &walletView{Page: "xmr", XMR: &xmrView{Available: true, Setup: true, Networks: []string{"stagenet", "mainnet"}}}, "", "")
+	})
+}
+
+func (s *Server) xmrSetupError(w http.ResponseWriter, csrf, msg string) {
+	s.renderWallet(w, csrf, &walletView{Page: "xmr", XMR: &xmrView{Available: true, Setup: true, Networks: []string{"stagenet", "mainnet"}}}, msg, "")
+}
+
+// handleWalletXMRSetup создаёт/открывает XMR-кошелёк. Валидирует open_wallet ДО сохранения.
 func (s *Server) handleWalletXMRSetup(w http.ResponseWriter, r *http.Request) {
 	s.withSession(w, r, func(sess *contour.Session, csrf string) {
 		if s.moneroRPCAddr == "" || sess.Wallet().HasXMR() {
-			redirect(w, r, "/wallet")
+			redirect(w, r, "/wallet/xmr")
 			return
 		}
 		network := r.PostFormValue("network")
 		file := strings.TrimSpace(r.PostFormValue("wallet_file"))
 		pass := r.PostFormValue("wallet_pass")
 		if file == "" {
-			s.walletSetupError(w, sess, csrf, "укажите имя wallet-файла")
+			s.xmrSetupError(w, csrf, "укажите имя wallet-файла")
 			return
 		}
 		rpc := xmr.NewClient(s.moneroRPCAddr, s.moneroRPCUser, s.moneroRPCPass)
 		created := r.PostFormValue("mode") == "create"
 		if created {
 			if err := rpc.CreateWallet(file, pass, "English"); err != nil {
-				s.walletSetupError(w, sess, csrf, "не удалось создать wallet на ноде: "+friendlyErr(err))
+				s.xmrSetupError(w, csrf, "не удалось создать wallet на ноде: "+friendlyErr(err))
 				return
 			}
 		}
 		if err := rpc.OpenWallet(file, pass); err != nil {
-			s.walletSetupError(w, sess, csrf, "не удалось открыть wallet на ноде: "+friendlyErr(err))
+			s.xmrSetupError(w, csrf, "не удалось открыть wallet на ноде: "+friendlyErr(err))
 			return
 		}
 		if err := sess.Wallet().InitXMR(network, file, pass); err != nil {
-			s.walletSetupError(w, sess, csrf, friendlyErr(err))
+			s.xmrSetupError(w, csrf, friendlyErr(err))
 			return
 		}
 		s.xmrSvc = wallet.NewXMRService(sess.Wallet(), rpc)
-		// При СОЗДАНИИ нового кошелька показываем 25-словный сид Monero ОДИН РАЗ (для бэкапа):
-		// в отличие от BTC, сид генерирует нода, поэтому его надо запросить и предъявить владельцу.
-		wv := s.walletViewLocked(sess, "")
+		v := s.xmrViewLocked(sess)
+		// При СОЗДАНИИ показываем 25-словный сид один раз (сид генерирует нода — запрашиваем).
 		if created {
 			if seed, err := s.xmrSvc.Mnemonic(); err == nil {
-				wv.XMR.ShowMnemonic = seed
+				v.ShowMnemonic = seed
 			}
 		}
-		s.html(w, "wallet", viewData{Authed: true, CSRF: csrf, Wallet: wv, Flash: "XMR-кошелёк настроен."})
+		s.renderWallet(w, csrf, &walletView{Page: "xmr", XMR: v}, "", "XMR-кошелёк настроен.")
 	})
 }
 
 // handleWalletXMRNewAddress создаёт новый субадрес приёма (защита от reuse).
 func (s *Server) handleWalletXMRNewAddress(w http.ResponseWriter, r *http.Request) {
-	s.withSession(w, r, func(sess *contour.Session, _ string) {
+	s.withSession(w, r, func(_ *contour.Session, _ string) {
 		if s.xmrSvc != nil {
 			if _, err := s.xmrSvc.NewSubaddress(); err != nil {
 				log.Printf("wallet/xmr: create_address: %v", err)
 			}
 		}
-		redirect(w, r, "/wallet")
+		redirect(w, r, "/wallet/xmr")
 	})
 }
 
-// handleWalletXMRSendPreview валидирует адрес (силами ноды) и сумму, показывает подтверждение.
-// Комиссию Monero считает нода при отправке (показывается по факту на шаге подтверждения).
+// --- XMR: отправка ---
+
 func (s *Server) handleWalletXMRSendPreview(w http.ResponseWriter, r *http.Request) {
 	s.withSession(w, r, func(sess *contour.Session, csrf string) {
 		if s.xmrSvc == nil {
-			redirect(w, r, "/wallet")
+			redirect(w, r, "/wallet/xmr")
 			return
 		}
 		to := strings.TrimSpace(r.PostFormValue("to"))
 		amountPico, err := xmr.ParseXMR(r.PostFormValue("amount"))
 		if err != nil {
-			s.walletSetupError(w, sess, csrf, err.Error())
+			s.renderWallet(w, csrf, &walletView{Page: "xmr", XMR: s.xmrViewLocked(sess)}, err.Error(), "")
 			return
 		}
 		valid, err := s.xmrSvc.ValidateAddress(to)
 		if err != nil {
-			s.walletSetupError(w, sess, csrf, "не удалось проверить адрес: нода недоступна")
+			s.renderWallet(w, csrf, &walletView{Page: "xmr", XMR: s.xmrViewLocked(sess)}, "не удалось проверить адрес: нода недоступна", "")
 			return
 		}
 		if !valid {
-			s.walletSetupError(w, sess, csrf, "неверный адрес Monero (не для этой сети?)")
+			s.renderWallet(w, csrf, &walletView{Page: "xmr", XMR: s.xmrViewLocked(sess)}, "неверный адрес Monero (не для этой сети?)", "")
 			return
 		}
-		wv := s.walletViewLocked(sess, "")
-		wv.XMR.Confirm = &xmrSendConfirm{To: to, AmountXMR: xmr.FormatXMR(amountPico), AmountPico: amountPico}
-		s.html(w, "wallet", viewData{Authed: true, CSRF: csrf, Wallet: wv})
+		v := s.xmrViewLocked(sess)
+		v.Confirm = &xmrSendConfirm{To: to, AmountXMR: xmr.FormatXMR(amountPico), AmountPico: amountPico}
+		s.renderWallet(w, csrf, &walletView{Page: "xmr", XMR: v}, "", "")
 	})
 }
 
-// handleWalletXMRSendConfirm выполняет перевод через monero-wallet-rpc.
 func (s *Server) handleWalletXMRSendConfirm(w http.ResponseWriter, r *http.Request) {
 	s.withSession(w, r, func(sess *contour.Session, csrf string) {
 		if s.xmrSvc == nil {
-			redirect(w, r, "/wallet")
+			redirect(w, r, "/wallet/xmr")
 			return
 		}
 		to := strings.TrimSpace(r.PostFormValue("to"))
 		amountPico, err := strconv.ParseUint(r.PostFormValue("amount_pico"), 10, 64)
 		if err != nil || amountPico == 0 {
-			s.walletSetupError(w, sess, csrf, "неверная сумма")
+			s.renderWallet(w, csrf, &walletView{Page: "xmr", XMR: s.xmrViewLocked(sess)}, "неверная сумма", "")
 			return
 		}
 		res, err := s.xmrSvc.Send(to, amountPico)
 		if err != nil {
-			s.walletSetupError(w, sess, csrf, friendlyErr(err))
+			s.renderWallet(w, csrf, &walletView{Page: "xmr", XMR: s.xmrViewLocked(sess)}, friendlyErr(err), "")
 			return
 		}
-		s.html(w, "wallet", viewData{Authed: true, CSRF: csrf, Wallet: s.walletViewLocked(sess, ""),
-			Flash: "Отправлено. TxID: " + res.TxHash + " · комиссия " + xmr.FormatXMR(res.FeePico) + " XMR"})
+		s.renderWallet(w, csrf, &walletView{Page: "xmr", XMR: s.xmrViewLocked(sess)}, "",
+			"Отправлено. TxID: "+res.TxHash+" · комиссия "+xmr.FormatXMR(res.FeePico)+" XMR")
+	})
+}
+
+// --- XMR: показ сид-фразы за re-auth ---
+
+func (s *Server) handleWalletXMRSeedForm(w http.ResponseWriter, r *http.Request) {
+	s.withSession(w, r, func(sess *contour.Session, csrf string) {
+		if s.moneroRPCAddr == "" || !sess.Wallet().HasXMR() {
+			redirect(w, r, "/wallet/xmr")
+			return
+		}
+		s.renderWallet(w, csrf, &walletView{Page: "xmr", XMR: &xmrView{Available: true, Configured: true, SeedForm: true}}, "", "")
+	})
+}
+
+// handleWalletXMRSeedReveal сверяет пароль входа и показывает 25-словный сид (query_key у ноды).
+func (s *Server) handleWalletXMRSeedReveal(w http.ResponseWriter, r *http.Request) {
+	s.withSession(w, r, func(sess *contour.Session, csrf string) {
+		if s.moneroRPCAddr == "" || !sess.Wallet().HasXMR() {
+			redirect(w, r, "/wallet/xmr")
+			return
+		}
+		seedForm := &xmrView{Available: true, Configured: true, SeedForm: true}
+		pw := []byte(r.PostFormValue("password"))
+		ok := sess.VerifyLoginPassword(pw)
+		crypto.Zero(pw)
+		if !ok {
+			s.renderWallet(w, csrf, &walletView{Page: "xmr", XMR: seedForm}, "неверный пароль", "")
+			return
+		}
+		if s.xmrSvc == nil {
+			s.renderWallet(w, csrf, &walletView{Page: "xmr", XMR: seedForm}, "кошелёк не открыт на ноде — сид недоступен", "")
+			return
+		}
+		seed, err := s.xmrSvc.Mnemonic()
+		if err != nil {
+			s.renderWallet(w, csrf, &walletView{Page: "xmr", XMR: seedForm}, "не удалось получить сид: нода недоступна", "")
+			return
+		}
+		s.renderWallet(w, csrf, &walletView{Page: "xmr", XMR: &xmrView{Available: true, Configured: true, ShowMnemonic: seed}}, "", "")
 	})
 }
