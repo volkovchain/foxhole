@@ -1,0 +1,27 @@
+---
+- name: Проверить, активен ли AppArmor
+  ansible.builtin.command: aa-status --enabled
+  register: bitcoin_aa_active
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Развернуть AppArmor-профиль bitcoind
+  ansible.builtin.template:
+    src: apparmor-bitcoind.j2
+    dest: /etc/apparmor.d/usr.local.bin.bitcoind
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload apparmor bitcoind
+  when: bitcoin_aa_active.rc == 0
+
+- name: Применить изменения профиля немедленно
+  ansible.builtin.meta: flush_handlers
+
+- name: Выставить режим профиля (enforce/complain)
+  ansible.builtin.command: >-
+    {{ 'aa-enforce' if bitcoin_apparmor_enforce else 'aa-complain' }}
+    /etc/apparmor.d/usr.local.bin.bitcoind
+  changed_when: false
+  when: bitcoin_aa_active.rc == 0

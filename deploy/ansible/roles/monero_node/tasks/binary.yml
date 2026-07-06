@@ -1,0 +1,57 @@
+---
+- name: Проверить наличие бинарников monero на контроллере
+  ansible.builtin.stat:
+    path: "{{ role_path }}/files/{{ item }}"
+  loop:
+    - monerod
+    - monero-wallet-rpc
+  delegate_to: localhost
+  become: false
+  run_once: true
+  register: monero_bin_local
+
+- name: Отказать, если бинарники не подготовлены
+  ansible.builtin.assert:
+    that:
+      - monero_bin_local.results | selectattr('stat.exists') | list | length == 2
+    fail_msg: >-
+      В roles/monero_node/files/ нет monerod и/или monero-wallet-rpc. Скачайте официальные
+      бинарники getmonero.org, ПРОВЕРЬТЕ подпись (GPG binaryfate) и хэши ВНЕ сервера, положите
+      сюда и запишите monero.sha256 (sha256sum monerod monero-wallet-rpc > monero.sha256).
+
+- name: Проверить наличие monero.sha256
+  ansible.builtin.stat:
+    path: "{{ role_path }}/files/monero.sha256"
+  delegate_to: localhost
+  become: false
+  run_once: true
+  register: monero_sha_file
+
+- name: Сверить контрольные суммы бинарников (провенанс сборки)
+  ansible.builtin.command:
+    cmd: sha256sum -c monero.sha256
+    chdir: "{{ role_path }}/files"
+  delegate_to: localhost
+  become: false
+  run_once: true
+  changed_when: false
+  check_mode: false
+  when: monero_sha_file.stat.exists
+
+- name: Доставить monerod на сервер
+  ansible.builtin.copy:
+    src: monerod
+    dest: "{{ monerod_bin_path }}"
+    owner: root
+    group: root
+    mode: "0755"
+  notify: Restart monerod
+
+- name: Доставить monero-wallet-rpc на сервер
+  ansible.builtin.copy:
+    src: monero-wallet-rpc
+    dest: "{{ monero_wallet_rpc_bin_path }}"
+    owner: root
+    group: root
+    mode: "0755"
+  notify: Restart monero-wallet-rpc

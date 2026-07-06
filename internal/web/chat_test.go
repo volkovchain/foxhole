@@ -18,6 +18,24 @@ import (
 
 var acctRe = regexp.MustCompile(`name="account" value="([0-9a-f]{8,})"`)
 
+// openConv открывает диалог с peer (POST /chat/start) и возвращает непрозрачный токен диалога из
+// Location редиректа (/chat?c=<token>). Это единственный способ получить URL диалога — JID в него
+// не входит, сервер резолвит токен в JID только у себя.
+func openConv(t *testing.T, cl *http.Client, base, csrf, accID, peer string) string {
+	t.Helper()
+	resp, err := cl.PostForm(base+"/chat/start", url.Values{"csrf": {csrf}, "account": {accID}, "peer": {peer}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	loc := resp.Header.Get("Location")
+	resp.Body.Close()
+	tok := strings.TrimPrefix(loc, "/chat?c=")
+	if tok == "" || strings.ContainsAny(tok, "/?&") {
+		t.Fatalf("не удалось открыть диалог с %s: Location=%q", peer, loc)
+	}
+	return tok
+}
+
 func TestChatFlow(t *testing.T) {
 	s, _, _ := newTestServer(t)
 	ts := httptest.NewServer(s.Handler())
@@ -67,10 +85,15 @@ func TestChatFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// no-JS отправка редиректит на токенизированный URL диалога (JID в URL не попадает).
+	loc := resp.Header.Get("Location")
 	resp.Body.Close()
+	if !strings.HasPrefix(loc, "/chat?c=") {
+		t.Fatalf("send должен редиректить на /chat?c=…, получили %q", loc)
+	}
 
 	// в треде должны появиться исходящее и loopback-эхо (входящее)
-	threadURLStr := ts.URL + "/chat?" + url.Values{"account": {accID}, "peer": {peer}}.Encode()
+	threadURLStr := ts.URL + loc
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		tb := body(t, mustGet(t, cl, threadURLStr))
@@ -180,7 +203,7 @@ func TestChatOTRUI(t *testing.T) {
 	cl.PostForm(ts.URL+"/chat/connect", url.Values{"csrf": {csrf}, "account": {accID}})
 
 	peer := "bob@x"
-	threadURLStr := ts.URL + "/chat?" + url.Values{"account": {accID}, "peer": {peer}}.Encode()
+	threadURLStr := ts.URL + "/chat?c=" + openConv(t, cl, ts.URL, csrf, accID, peer)
 
 	// До старта: «Без шифрования», наш отпечаток отформатирован в верхнем регистре блоками.
 	tb := body(t, mustGet(t, cl, threadURLStr))
@@ -431,7 +454,7 @@ func TestRotationReminderLocal(t *testing.T) {
 	s.CheckRotations()
 	s.CheckRotations() // второй вызов — должен быть подавлен антиспамом
 
-	threadURLStr := ts.URL + "/chat?" + url.Values{"account": {accID}, "peer": {selfJID}}.Encode()
+	threadURLStr := ts.URL + "/chat?c=" + openConv(t, cl, ts.URL, csrf, accID, selfJID)
 	tb := body(t, mustGet(t, cl, threadURLStr))
 	if !strings.Contains(tb, "Напоминание о ротации") || !strings.Contains(tb, "GitHub-rot") {
 		t.Fatalf("в треде «с собой» нет напоминания: %s", tb)
@@ -583,7 +606,11 @@ func TestChatRoomsUI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	joinLoc := resp.Header.Get("Location") // успешный заход → токенизированный /chat?c=<token> комнаты
 	resp.Body.Close()
+	if !strings.HasPrefix(joinLoc, "/chat?c=") {
+		t.Fatalf("заход в комнату должен редиректить на /chat?c=…, получили %q", joinLoc)
+	}
 	fake.mu.Lock()
 	if fake.joined[room] != "me" {
 		t.Fatalf("JoinRoom не делегирован: %+v", fake.joined)
@@ -597,7 +624,7 @@ func TestChatRoomsUI(t *testing.T) {
 	}
 
 	// Страница комнаты: участники, индикатор «без E2E».
-	roomURLStr := ts.URL + "/chat?" + url.Values{"account": {accID}, "room": {room}}.Encode()
+	roomURLStr := ts.URL + joinLoc
 	rb := body(t, mustGet(t, cl, roomURLStr))
 	if !strings.Contains(rb, "morpheus") || !strings.Contains(rb, "Участники") {
 		t.Fatalf("участники не показаны: %s", rb)
@@ -692,17 +719,21 @@ func TestChatSingleScreen(t *testing.T) {
 		t.Fatalf("нет плейсхолдера пустой основной панели: %s", list)
 	}
 
-	// /chat?peer=…: тот же экран показывает и список, и открытый тред одновременно.
-	both := body(t, mustGet(t, cl, ts.URL+"/chat?"+url.Values{"account": {accID}, "peer": {"carol@x"}}.Encode()))
+	// /chat?c=…: тот же экран показывает и список, и открытый тред одновременно.
+	both := body(t, mustGet(t, cl, ts.URL+"/chat?c="+openConv(t, cl, ts.URL, csrf, accID, "carol@x")))
 	if !strings.Contains(both, `class="chat-list"`) || !strings.Contains(both, "Carol") {
 		t.Fatalf("список пропал при открытом треде: %s", both)
 	}
 	if !strings.Contains(both, "has-thread") || !strings.Contains(both, `action="/chat/send"`) {
 		t.Fatalf("тред не открыт на едином экране: %s", both)
 	}
-	// В списке ведут именно на /chat?… (no-JS навигация), а не на старые полностраничные URL.
-	if !strings.Contains(both, `href="/chat?account=`) {
-		t.Fatalf("нет no-JS ссылок на /chat?…: %s", both)
+	// В списке ведут на токенизированный /chat?c=… (no-JS навигация, JID не в URL), а не на
+	// старые полностраничные URL и не на URL с JID.
+	if !strings.Contains(both, `href="/chat?c=`) {
+		t.Fatalf("нет no-JS ссылок на /chat?c=…: %s", both)
+	}
+	if strings.Contains(both, `href="/chat?account=`) || strings.Contains(both, "&amp;peer=") || strings.Contains(both, "&amp;room=") {
+		t.Fatalf("JID/учётка просочились в навигационный URL: %s", both)
 	}
 	if strings.Contains(both, `href="/chat/thread`) || strings.Contains(both, `href="/chat/room`) {
 		t.Fatalf("остались ссылки на старые полностраничные URL: %s", both)
@@ -710,6 +741,40 @@ func TestChatSingleScreen(t *testing.T) {
 	// «← Список» присутствует для узкого экрана.
 	if !strings.Contains(both, "← Список") {
 		t.Fatalf("нет возврата в список для узкого экрана: %s", both)
+	}
+}
+
+// TestChatURLsHideJID — ключевой инвариант приватности: bare JID собеседника не появляется НИ
+// в одном URL страницы чата (href/action). JID остаётся только в теле (отображение, скрытые
+// POST-поля, data-* для live-обновлений) — навигация идёт по непрозрачному токену /chat?c=.
+func TestChatURLsHideJID(t *testing.T) {
+	fake := &fakeRoster{
+		contacts: []chat.Contact{{JID: "carol@secret.example", Name: "Carol", Subscription: "both", Online: true}},
+	}
+	c := contour.New(t.TempDir())
+	c.Params = testKDF
+	clk := &clock{t: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)}
+	s := NewServer(Config{
+		Contour: c, IdleTimeout: 15 * time.Minute, Now: clk.now,
+		ChatTransport: func(chat.Account) (chat.Transport, error) { return fake, nil },
+	})
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+	cl, csrf, accID := loginAddConnect(t, ts, "me@secret.example")
+
+	peer := "carol@secret.example"
+	page := body(t, mustGet(t, cl, ts.URL+"/chat?c="+openConv(t, cl, ts.URL, csrf, accID, peer)))
+
+	// JID присутствует в теле страницы (это не утечка — контакт виден на экране)…
+	if !strings.Contains(page, peer) {
+		t.Fatalf("ожидалось, что JID показан в теле страницы: %s", page)
+	}
+	// …но ни в одном URL (href/action) его быть не должно: навигация только по токену.
+	urlRe := regexp.MustCompile(`(?:href|action)="([^"]*)"`)
+	for _, m := range urlRe.FindAllStringSubmatch(page, -1) {
+		if strings.ContainsAny(m[1], "@") || strings.Contains(m[1], "peer=") || strings.Contains(m[1], "room=") || strings.Contains(m[1], "account=") {
+			t.Fatalf("приватные данные просочились в URL %q на странице чата", m[1])
+		}
 	}
 }
 
@@ -730,20 +795,24 @@ func TestChatSearchUI(t *testing.T) {
 	}
 	resp.Body.Close()
 
-	// поиск по слову из тела: одно совпадение с подсветкой и ссылкой на тред собеседника.
-	found := body(t, mustGet(t, cl, ts.URL+"/chat?"+url.Values{"account": {accID}, "q": {"завтра"}}.Encode()))
+	// поиск по слову из тела (POST — запрос не в URL): одно совпадение с подсветкой и ссылкой
+	// на тред собеседника по непрозрачному токену.
+	found := body(t, mustPostForm(t, cl, ts.URL+"/chat/search", url.Values{"csrf": {csrf}, "q": {"завтра"}}))
 	if !strings.Contains(found, "Поиск: «завтра»") {
 		t.Fatalf("нет заголовка поиска: %s", found)
 	}
 	if !strings.Contains(found, "<mark>завтра</mark>") {
 		t.Fatalf("совпадение не подсвечено <mark>: %s", found)
 	}
-	if !strings.Contains(found, `href="/chat?account=`+accID) || !strings.Contains(found, "peer="+url.QueryEscape(peer)) {
-		t.Fatalf("нет ссылки на тред собеседника: %s", found)
+	if !strings.Contains(found, `href="/chat?c=`) {
+		t.Fatalf("нет токенизированной ссылки на тред собеседника: %s", found)
+	}
+	if strings.Contains(found, "peer="+url.QueryEscape(peer)) || strings.Contains(found, "peer="+peer) {
+		t.Fatalf("JID собеседника просочился в ссылку результата: %s", found)
 	}
 
 	// нет совпадений → внятное пустое состояние.
-	none := body(t, mustGet(t, cl, ts.URL+"/chat?"+url.Values{"account": {accID}, "q": {"нетакогослова"}}.Encode()))
+	none := body(t, mustPostForm(t, cl, ts.URL+"/chat/search", url.Values{"csrf": {csrf}, "q": {"нетакогослова"}}))
 	if !strings.Contains(none, "Ничего не найдено") {
 		t.Fatalf("ожидалось «Ничего не найдено»: %s", none)
 	}
@@ -829,9 +898,9 @@ func TestChatRequiresAuth(t *testing.T) {
 // --- live-обновления (поллинг + AJAX-отправка) ---
 
 // getEvents дергает пассивный live-эндпоинт и декодирует ответ.
-func getEvents(t *testing.T, cl *http.Client, base, accID, peer, after string) chatEventsResp {
+func getEvents(t *testing.T, cl *http.Client, base, convTok, after string) chatEventsResp {
 	t.Helper()
-	u := base + "/chat/events?" + url.Values{"account": {accID}, "peer": {peer}, "after": {after}}.Encode()
+	u := base + "/chat/events?" + url.Values{"c": {convTok}, "after": {after}}.Encode()
 	req, _ := http.NewRequest(http.MethodGet, u, nil)
 	req.Header.Set("X-Requested-With", "fetch")
 	resp, err := cl.Do(req)
@@ -907,6 +976,7 @@ func TestChatLiveEventsAndAjaxSend(t *testing.T) {
 	cl, accID, csrf := connectLoopback(t, ts)
 
 	peer := "bob@x"
+	convTok := openConv(t, cl, ts.URL, csrf, accID, peer) // токен диалога для поллинга /chat/events
 	er := ajaxSend(t, cl, ts.URL, "/chat/send", url.Values{
 		"csrf": {csrf}, "account": {accID}, "peer": {peer}, "body": {"привет"}, "after": {""},
 	})
@@ -928,7 +998,7 @@ func TestChatLiveEventsAndAjaxSend(t *testing.T) {
 			t.Fatalf("loopback-эхо не пришло через /chat/events")
 		}
 		time.Sleep(15 * time.Millisecond)
-		ev := getEvents(t, cl, ts.URL, accID, peer, last)
+		ev := getEvents(t, cl, ts.URL, convTok, last)
 		if len(ev.Messages) > 0 {
 			seen.WriteString("\n")
 			seen.WriteString(strings.Join(ev.Messages, "\n"))
@@ -936,7 +1006,7 @@ func TestChatLiveEventsAndAjaxSend(t *testing.T) {
 		}
 	}
 	// после того как всё вычитано курсором, повторный запрос обязан быть пустым (дедуп)
-	if again := getEvents(t, cl, ts.URL, accID, peer, last); len(again.Messages) != 0 {
+	if again := getEvents(t, cl, ts.URL, convTok, last); len(again.Messages) != 0 {
 		t.Fatalf("повторный poll с курсором не пуст: %+v", again.Messages)
 	}
 }
@@ -955,7 +1025,7 @@ func TestLivePollDoesNotExtendSession(t *testing.T) {
 
 	// в пределах idle — поллинг отвечает 200 (и НЕ двигает lastSeen)
 	clk.advance(10 * time.Minute)
-	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/chat/events?account=x", nil)
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/chat/events", nil)
 	req.Header.Set("X-Requested-With", "fetch")
 	resp, err := cl.Do(req)
 	if err != nil {
@@ -969,7 +1039,7 @@ func TestLivePollDoesNotExtendSession(t *testing.T) {
 	// суммарно 16 мин с последней НАСТОЯЩЕЙ активности (login) > idle 15м. Если бы поллинг
 	// продлевал сессию, lastSeen был бы 10-минутной давности и запрос прошёл бы — но он лочится.
 	clk.advance(6 * time.Minute)
-	req2, _ := http.NewRequest(http.MethodGet, ts.URL+"/chat/events?account=x", nil)
+	req2, _ := http.NewRequest(http.MethodGet, ts.URL+"/chat/events", nil)
 	req2.Header.Set("X-Requested-With", "fetch")
 	resp2, err := cl.Do(req2)
 	if err != nil {
@@ -1023,7 +1093,7 @@ func TestChatNoJSFallbackIntact(t *testing.T) {
 	cl, accID, csrf := connectLoopback(t, ts)
 
 	peer := "bob@x"
-	page := body(t, mustGet(t, cl, ts.URL+"/chat?"+url.Values{"account": {accID}, "peer": {peer}}.Encode()))
+	page := body(t, mustGet(t, cl, ts.URL+"/chat?c="+openConv(t, cl, ts.URL, csrf, accID, peer)))
 	if !strings.Contains(page, "<noscript>") || !strings.Contains(page, `http-equiv="refresh"`) {
 		t.Fatalf("нет no-JS meta-refresh в <noscript>: %s", page)
 	}

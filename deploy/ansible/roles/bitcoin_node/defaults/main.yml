@@ -1,0 +1,13 @@
+---
+bitcoind_bin_path: /usr/local/bin/bitcoind
+
+bitcoin_apparmor_manage: true
+bitcoin_apparmor_enforce: false
+bitcoin_mdwe: true
+
+# Компактные блок-фильтры BIP157/158 — чтобы к этому узлу мог подключаться neutrino-бэкенд
+# foxholed (по его onion). true = -blockfilterindex=1 -peerblockfilters=1.
+bitcoin_block_filters: true
+
+# Провенанс: bitcoind проверяется ВНЕ сервера (SHA256SUMS + GPG Bitcoin Core builder-keys),
+# кладётся в roles/bitcoin_node/files/ вместе с bitcoin.sha256. Роль сверяет sha256 при доставке.

@@ -67,6 +67,8 @@ func main() {
 		err = cmdPasswd()
 	case "set-duress":
 		err = cmdSetDuress()
+	case "decoy":
+		err = cmdDecoy(os.Args[2:])
 	case "backup":
 		err = cmdBackup(os.Args[2:])
 	case "help", "-h", "--help":
@@ -99,6 +101,7 @@ func usage() {
   foxhole due                доступы с просроченной ротацией
   foxhole passwd             сменить пароль входа
   foxhole set-duress         сменить duress-пароль
+  foxhole decoy <cmd>        подставной контур: enable | status | add | ls | rm <id>
   foxhole backup export <файл>   зашифрованный бэкап контура (.foxbak, отдельный пароль)
   foxhole backup restore <файл>  восстановить контур из бэкапа в пустой каталог
 
@@ -157,6 +160,21 @@ func cmdAdd() error {
 	}
 	defer sess.Close()
 
+	r, err := readRecordInteractive()
+	if err != nil {
+		return err
+	}
+	saved, err := sess.Vault().Add(r)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Добавлено: %s  (id %s)\n", saved.Title, saved.ID)
+	return nil
+}
+
+// readRecordInteractive читает поля записи доступа из stdin. Общее для обычного сейфа (cmdAdd) и
+// подставного (cmdDecoyAdd) — оба используют одинаковый ввод.
+func readRecordInteractive() (vault.Record, error) {
 	var r vault.Record
 	r.Title = mustLine("Название: ")
 	r.Type = vault.RecordType(orDefault(mustLine("Тип [password/ssh-key/api-token/note/totp] (password): "), "password"))
@@ -177,25 +195,19 @@ func cmdAdd() error {
 	}
 	sec, err := readSecret("Секрет: ")
 	if err != nil {
-		return err
+		return vault.Record{}, err
 	}
 	r.Secret = string(sec)
 	crypto.Zero(sec)
 	if r.Type == vault.TypeTOTP {
 		if err := normalizeTOTP(&r); err != nil {
-			return err
+			return vault.Record{}, err
 		}
 	}
 	if r.RotationPeriodDays > 0 {
 		r.LastRotatedAt = time.Now().UTC()
 	}
-
-	saved, err := sess.Vault().Add(r)
-	if err != nil {
-		return err
-	}
-	fmt.Printf("Добавлено: %s  (id %s)\n", saved.Title, saved.ID)
-	return nil
+	return r, nil
 }
 
 func cmdList() error {
@@ -205,10 +217,15 @@ func cmdList() error {
 	}
 	defer sess.Close()
 
-	recs := sess.Vault().List()
+	printRecordList(sess.Vault().List())
+	return nil
+}
+
+// printRecordList печатает список записей. Общее для обычного и подставного сейфа.
+func printRecordList(recs []vault.Record) {
 	if len(recs) == 0 {
 		fmt.Println("(пусто)")
-		return nil
+		return
 	}
 	now := time.Now()
 	for _, r := range recs {
@@ -222,7 +239,6 @@ func cmdList() error {
 		}
 		fmt.Println(line + flag)
 	}
-	return nil
 }
 
 func cmdGet(args []string) error {
@@ -513,6 +529,152 @@ func cmdSetDuress() error {
 		return err
 	}
 	fmt.Println("Duress-пароль изменён.")
+	return nil
+}
+
+// --- подставной (decoy) контур ---
+
+// cmdDecoy диспетчеризует управление подставным контуром. Все подкоманды работают ТОЛЬКО из
+// обычной (не-duress) сессии: вход выполняется паролём ВХОДА. Если на приглашение пароля ввести
+// duress-пароль — сработает обычный duress (crypto-erase), и управление decoy будет отклонено.
+func cmdDecoy(args []string) error {
+	if len(args) < 1 {
+		return errors.New("использование: foxhole decoy <enable|status|add|ls|rm> [аргументы]")
+	}
+	switch args[0] {
+	case "enable":
+		return cmdDecoyEnable()
+	case "status":
+		return cmdDecoyStatus()
+	case "add":
+		return cmdDecoyAdd()
+	case "ls", "list":
+		return cmdDecoyList()
+	case "rm", "del", "delete":
+		return cmdDecoyDelete(args[1:])
+	default:
+		return fmt.Errorf("неизвестная подкоманда decoy: %s (ожидалось enable|status|add|ls|rm)", args[0])
+	}
+}
+
+// openNormalSession открывает сессию и отказывает, если она оказалась duress (управлять decoy из
+// подставной сессии бессмысленно и запрещено). Реальные данные к этому моменту уже стёрты вводом
+// duress-пароля — это осознанное поведение (duress всегда срабатывает на корректный duress-пароль).
+func openNormalSession() (*contour.Session, error) {
+	sess, err := openSession()
+	if err != nil {
+		return nil, err
+	}
+	if sess.IsDuress() {
+		sess.Close()
+		return nil, errors.New("это duress-сессия — управление decoy недоступно")
+	}
+	return sess, nil
+}
+
+func cmdDecoyEnable() error {
+	sess, err := openNormalSession()
+	if err != nil {
+		return err
+	}
+	defer sess.Close()
+	if sess.HasDecoy() {
+		fmt.Fprintln(os.Stderr, "Decoy уже включён. Наполняйте его: foxhole decoy add")
+		return nil
+	}
+	fmt.Fprintln(os.Stderr, strings.TrimSpace(`
+Включение подставного контура: под duress откроется decoy вместо пустоты.
+Введите ваш текущий duress-пароль — им будет связан decoy. Это НЕ вход: реальные данные не
+трогаются, crypto-erase не запускается.`))
+	duressPw, err := readSecret("Duress-пароль: ")
+	if err != nil {
+		return err
+	}
+	defer crypto.Zero(duressPw)
+	if err := sess.EnableDecoy(duressPw); err != nil {
+		return err
+	}
+	fmt.Fprintln(os.Stderr, "Decoy включён. Наполните правдоподобными записями: foxhole decoy add")
+	return nil
+}
+
+func cmdDecoyStatus() error {
+	sess, err := openNormalSession()
+	if err != nil {
+		return err
+	}
+	defer sess.Close()
+	if !sess.HasDecoy() {
+		fmt.Println("Decoy: выключен (legacy-контур v1). Включить: foxhole decoy enable")
+		return nil
+	}
+	dv, err := sess.OpenDecoy()
+	if err != nil {
+		return err
+	}
+	defer dv.Close()
+	fmt.Printf("Decoy: включён. Записей в подставном сейфе: %d, ссылок: %d\n",
+		len(dv.Vault().List()), len(dv.Links().List()))
+	return nil
+}
+
+func cmdDecoyAdd() error {
+	sess, err := openNormalSession()
+	if err != nil {
+		return err
+	}
+	defer sess.Close()
+	dv, err := sess.OpenDecoy()
+	if err != nil {
+		return err
+	}
+	defer dv.Close()
+
+	r, err := readRecordInteractive()
+	if err != nil {
+		return err
+	}
+	saved, err := dv.Vault().Add(r)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("В подставной сейф добавлено: %s  (id %s)\n", saved.Title, saved.ID)
+	return nil
+}
+
+func cmdDecoyList() error {
+	sess, err := openNormalSession()
+	if err != nil {
+		return err
+	}
+	defer sess.Close()
+	dv, err := sess.OpenDecoy()
+	if err != nil {
+		return err
+	}
+	defer dv.Close()
+	printRecordList(dv.Vault().List())
+	return nil
+}
+
+func cmdDecoyDelete(args []string) error {
+	if len(args) < 1 {
+		return errors.New("укажите id или название")
+	}
+	sess, err := openNormalSession()
+	if err != nil {
+		return err
+	}
+	defer sess.Close()
+	dv, err := sess.OpenDecoy()
+	if err != nil {
+		return err
+	}
+	defer dv.Close()
+	if err := dv.Vault().Delete(args[0]); err != nil {
+		return err
+	}
+	fmt.Println("Удалено из подставного сейфа.")
 	return nil
 }
 

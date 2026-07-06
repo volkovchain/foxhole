@@ -1,0 +1,20 @@
+---
+- name: Restart monerod
+  ansible.builtin.systemd_service:
+    name: monerod
+    state: restarted
+    daemon_reload: true
+
+- name: Restart monero-wallet-rpc
+  ansible.builtin.systemd_service:
+    name: monero-wallet-rpc
+    state: restarted
+    daemon_reload: true
+
+- name: Reload apparmor monerod
+  ansible.builtin.command: apparmor_parser -r -W /etc/apparmor.d/usr.local.bin.monerod
+  changed_when: true
+
+- name: Reload apparmor monero-wallet-rpc
+  ansible.builtin.command: apparmor_parser -r -W /etc/apparmor.d/usr.local.bin.monero-wallet-rpc
+  changed_when: true

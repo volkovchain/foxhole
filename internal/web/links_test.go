@@ -121,7 +121,7 @@ func TestLinksTagFilter(t *testing.T) {
 	add("AWS", "https://aws.amazon.com", "work, cloud")
 	add("Blog", "https://blog.me", "personal")
 
-	work := body(t, mustGet(t, cl, ts.URL+"/links?tag=work"))
+	work := body(t, mustPostForm(t, cl, ts.URL+"/links/search", url.Values{"csrf": {csrf}, "tag": {"work"}}))
 	if !strings.Contains(work, "GitHub") || !strings.Contains(work, "AWS") {
 		t.Fatalf("фильтр work должен содержать GitHub и AWS: %s", work)
 	}

@@ -1,0 +1,50 @@
+{{define "title"}}Подставной контур{{end}}
+{{define "content"}}
+<p class="crumb"><a href="/settings">← Настройки</a></p>
+<h1>Подставной сейф (decoy)</h1>
+<p class="muted small">Эти записи увидит принуждающий, если войдёт duress-паролём. Держите их
+правдоподобными и «живыми». Настоящий сейф хранится отдельно и под duress уничтожается.</p>
+
+{{if .Records}}
+<table class="list">
+  <thead><tr><th>Название</th><th>Тип</th><th>Логин</th><th></th></tr></thead>
+  <tbody>
+  {{range .Records}}
+    <tr>
+      <td>{{.Title}}</td>
+      <td><span class="tag">{{.Type}}</span></td>
+      <td>{{.Username}}</td>
+      <td>
+        <form method="post" action="/decoy/{{.ID}}/delete" class="inline">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button class="linkbtn danger" title="удалить">×</button>
+        </form>
+      </td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}
+<p class="muted">Подставной сейф пуст. Добавьте правдоподобные записи ниже.</p>
+{{end}}
+
+<section class="card narrow">
+  <h2>Добавить запись в decoy</h2>
+  <form method="post" action="{{.Form.Action}}" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Название<input type="text" name="title" value="{{.Form.Title}}" required></label>
+    <label>Тип
+      <select name="type">
+        {{range .Form.Types}}<option value="{{.}}"{{if eq . $.Form.Type}} selected{{end}}>{{.}}</option>{{end}}
+      </select>
+    </label>
+    <label>Логин<input type="text" name="username" value="{{.Form.Username}}" autocomplete="off"></label>
+    <label>Хост/URL<input type="text" name="host" value="{{.Form.Host}}"></label>
+    <label>Теги (через запятую)<input type="text" name="tags" value="{{.Form.Tags}}"></label>
+    <label>Заметки<textarea name="notes" rows="2">{{.Form.Notes}}</textarea></label>
+    <label>Секрет<input type="text" name="secret" value="{{.Form.Secret}}" autocomplete="off" required></label>
+    <input type="hidden" name="rotation_days" value="0">
+    <button type="submit">{{.Form.SubmitLabel}}</button>
+  </form>
+</section>
+{{end}}

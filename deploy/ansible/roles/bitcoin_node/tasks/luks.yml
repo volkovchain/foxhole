@@ -1,0 +1,28 @@
+---
+- name: Определить устройство, на котором лежит блокчейн bitcoin
+  ansible.builtin.command: findmnt -no SOURCE --target {{ bitcoin_data_dir }}
+  register: bitcoin_data_src
+  changed_when: false
+  check_mode: false
+
+- name: Проверить наличие LUKS/dm-crypt в цепочке устройства
+  ansible.builtin.shell: |
+    set -o pipefail
+    lsblk -s -no TYPE "{{ bitcoin_data_src.stdout }}" | grep -qx crypt
+  args:
+    executable: /bin/bash
+  register: bitcoin_luks_check
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Требовать LUKS под данными bitcoin (изъятие выключенного сервера, docs/02)
+  ansible.builtin.assert:
+    that:
+      - bitcoin_luks_check.rc == 0
+    fail_msg: >-
+      {{ bitcoin_data_dir }} ({{ bitcoin_data_src.stdout }}) НЕ на LUKS/dm-crypt.
+      Блокчейн должен лежать на зашифрованном томе (docs/02, docs/04 §6). Зашифруйте том ДО
+      развёртывания, либо осознанно установите require_luks=false.
+    success_msg: "Данные bitcoin на зашифрованном томе ({{ bitcoin_data_src.stdout }}) — ок."
+  when: require_luks | bool

@@ -1,0 +1,23 @@
+---
+- name: Группа bitcoin (system)
+  ansible.builtin.group:
+    name: "{{ bitcoin_group }}"
+    system: true
+
+- name: Пользователь bitcoin (system, nologin)
+  ansible.builtin.user:
+    name: "{{ bitcoin_user }}"
+    group: "{{ bitcoin_group }}"
+    system: true
+    home: "{{ bitcoin_data_dir }}"
+    shell: /usr/sbin/nologin
+    create_home: false
+    password_lock: true
+
+- name: Каталог данных bitcoin (0700, блокчейн)
+  ansible.builtin.file:
+    path: "{{ bitcoin_data_dir }}"
+    state: directory
+    owner: "{{ bitcoin_user }}"
+    group: "{{ bitcoin_group }}"
+    mode: "0700"

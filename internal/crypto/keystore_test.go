@@ -193,3 +193,182 @@ func TestBadFormat(t *testing.T) {
 		t.Fatalf("err = %v, want ErrBadFormat", err)
 	}
 }
+
+// --- decoy (формат v2) ---
+
+func TestCreateWithDecoyUnlock(t *testing.T) {
+	path := tmpKS(t)
+	ks, realDEK, decoyDEK, err := CreateWithDecoy(path, []byte("login"), []byte("duress"), testParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(realDEK) != dekLen || len(decoyDEK) != dekLen {
+		t.Fatalf("ключи не 32 байта: real=%d decoy=%d", len(realDEK), len(decoyDEK))
+	}
+	if bytes.Equal(realDEK, decoyDEK) {
+		t.Fatal("realDEK == decoyDEK")
+	}
+	if !ks.HasDecoy() || ks.Version() != formatVerDecoy {
+		t.Fatalf("ожидался v2: version=%d hasDecoy=%v", ks.Version(), ks.HasDecoy())
+	}
+
+	if res, got := ks.Unlock([]byte("login")); res != Normal || !bytes.Equal(got, realDEK) {
+		t.Fatalf("login: res=%v dekEqual=%v", res, bytes.Equal(got, realDEK))
+	}
+	// Вход duress-паролём → Duress + decoyDEK (НЕ nil, в отличие от legacy v1).
+	res, got := ks.Unlock([]byte("duress"))
+	if res != Duress {
+		t.Fatalf("duress: res=%v, want Duress", res)
+	}
+	if !bytes.Equal(got, decoyDEK) {
+		t.Fatal("v2 duress не вернул decoyDEK")
+	}
+}
+
+func TestDecoyPersistAcrossLoad(t *testing.T) {
+	path := tmpKS(t)
+	_, realDEK, decoyDEK, err := CreateWithDecoy(path, []byte("login"), []byte("duress"), testParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ks2, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ks2.HasDecoy() {
+		t.Fatal("после Load потеряна версия v2")
+	}
+	if res, got := ks2.Unlock([]byte("login")); res != Normal || !bytes.Equal(got, realDEK) {
+		t.Fatalf("после Load login: res=%v eq=%v", res, bytes.Equal(got, realDEK))
+	}
+	if res, got := ks2.Unlock([]byte("duress")); res != Duress || !bytes.Equal(got, decoyDEK) {
+		t.Fatalf("после Load duress: res=%v eq=%v", res, bytes.Equal(got, decoyDEK))
+	}
+}
+
+// TestSetDecoySlotEnables: v1-контур (marker) → SetDecoySlot переводит в v2 с настоящим decoy-DEK.
+func TestSetDecoySlotEnables(t *testing.T) {
+	path := tmpKS(t)
+	ks, _, err := Create(path, []byte("login"), []byte("duress"), testParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ks.HasDecoy() {
+		t.Fatal("свежесозданный Create не должен иметь decoy")
+	}
+	decoyDEK := make([]byte, dekLen)
+	decoyDEK[0], decoyDEK[31] = 0xAB, 0xCD
+	if err := ks.SetDecoySlot(decoyDEK, []byte("duress")); err != nil {
+		t.Fatal(err)
+	}
+	if !ks.HasDecoy() || ks.Version() != formatVerDecoy {
+		t.Fatal("SetDecoySlot не перевёл в v2")
+	}
+	if res, got := ks.Unlock([]byte("duress")); res != Duress || !bytes.Equal(got, decoyDEK) {
+		t.Fatalf("duress после enable: res=%v eq=%v", res, bytes.Equal(got, decoyDEK))
+	}
+	if res, _ := ks.Unlock([]byte("login")); res != Normal {
+		t.Fatalf("login после enable: res=%v", res)
+	}
+	ks2, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, got := ks2.Unlock([]byte("duress")); res != Duress || !bytes.Equal(got, decoyDEK) {
+		t.Fatalf("duress после Load: res=%v eq=%v", res, bytes.Equal(got, decoyDEK))
+	}
+}
+
+// TestSetDecoySlotChangeDuressPreservesDecoy: смена duress-пароля с тем же decoy-DEK сохраняет decoy.
+func TestSetDecoySlotChangeDuressPreservesDecoy(t *testing.T) {
+	path := tmpKS(t)
+	ks, _, decoyDEK, err := CreateWithDecoy(path, []byte("login"), []byte("duress-old"), testParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ks.SetDecoySlot(decoyDEK, []byte("duress-new")); err != nil {
+		t.Fatal(err)
+	}
+	if res, _ := ks.Unlock([]byte("duress-old")); res != Wrong {
+		t.Fatalf("старый duress ещё срабатывает: %v", res)
+	}
+	if res, got := ks.Unlock([]byte("duress-new")); res != Duress || !bytes.Equal(got, decoyDEK) {
+		t.Fatalf("новый duress: res=%v eq=%v (decoy должен сохраниться)", res, bytes.Equal(got, decoyDEK))
+	}
+	if res, _ := ks.Unlock([]byte("login")); res != Normal {
+		t.Fatalf("login после смены duress: %v", res)
+	}
+}
+
+func TestSetDecoySlotSameAsLoginRejected(t *testing.T) {
+	path := tmpKS(t)
+	ks, _, err := Create(path, []byte("login"), []byte("duress"), testParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ks.SetDecoySlot(make([]byte, dekLen), []byte("login")); err != ErrSamePassword {
+		t.Fatalf("err = %v, want ErrSamePassword", err)
+	}
+}
+
+func TestSetDecoySlotBadDEKLen(t *testing.T) {
+	path := tmpKS(t)
+	ks, _, err := Create(path, []byte("login"), []byte("duress"), testParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ks.SetDecoySlot(make([]byte, 16), []byte("duress")); err == nil {
+		t.Fatal("ожидалась ошибка на короткий decoy-DEK")
+	}
+}
+
+func TestCreateWithDecoySamePasswordRejected(t *testing.T) {
+	_, _, _, err := CreateWithDecoy(tmpKS(t), []byte("same"), []byte("same"), testParams)
+	if err != ErrSamePassword {
+		t.Fatalf("err = %v, want ErrSamePassword", err)
+	}
+}
+
+// TestDuressNeverFalseTriggersV2: на v2-контуре ни один неверный пароль не даёт Duress.
+func TestDuressNeverFalseTriggersV2(t *testing.T) {
+	path := tmpKS(t)
+	ks, _, _, err := CreateWithDecoy(path, []byte("correct-login"), []byte("correct-duress"), testParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 200; i++ {
+		pw := []byte("wrong-" + string(rune('a'+i%26)) + string(rune('0'+i%10)))
+		if res, _ := ks.Unlock(pw); res != Wrong {
+			t.Fatalf("на %q ожидался Wrong, получен %v", pw, res)
+		}
+	}
+}
+
+// TestVersionRoundTrip: v2 пишет байт версии 2; версии вне {1,2} отвергаются (fail closed).
+func TestVersionRoundTrip(t *testing.T) {
+	path := tmpKS(t)
+	if _, _, _, err := CreateWithDecoy(path, []byte("login"), []byte("duress"), testParams); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data[8] != formatVerDecoy {
+		t.Fatalf("байт версии = %d, want %d", data[8], formatVerDecoy)
+	}
+	for _, v := range []byte{0, 3, 255} {
+		bad := append([]byte(nil), data...)
+		bad[8] = v
+		if _, err := parseKeystore("x", bad); err != ErrUnsupportedVersion {
+			t.Fatalf("версия %d: err = %v, want ErrUnsupportedVersion", v, err)
+		}
+	}
+	for _, v := range []byte{formatVer, formatVerDecoy} {
+		ok := append([]byte(nil), data...)
+		ok[8] = v
+		if _, err := parseKeystore("x", ok); err != nil {
+			t.Fatalf("версия %d: неожиданная ошибка %v", v, err)
+		}
+	}
+}

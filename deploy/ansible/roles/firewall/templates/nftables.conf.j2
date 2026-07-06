@@ -39,6 +39,18 @@ table inet foxhole {
         type filter hook output priority filter; policy {{ 'drop' if firewall_strict_egress else 'accept' }};
 
         oif "lo" accept
+{% if deploy_monero_node or deploy_bitcoin_node %}
+
+        # Крипто-ноды: наружу ТОЛЬКО через Tor (loopback SocksPort уже разрешён строкой `oif lo`
+        # выше). Любой прямой (не-loopback) egress нод — drop, даже если общий egress ослаблен
+        # (belt-and-suspenders анти-leak, prompts/09). Стоит ДО ct established, чтобы отсекать всегда.
+{% if deploy_monero_node %}
+        meta skuid "{{ monero_user }}" drop
+{% endif %}
+{% if deploy_bitcoin_node %}
+        meta skuid "{{ bitcoin_user }}" drop
+{% endif %}
+{% endif %}
         ct state established,related accept
 {% if firewall_strict_egress %}
 

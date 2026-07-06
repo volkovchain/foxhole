@@ -56,7 +56,7 @@ type templateSet struct {
 
 func parseTemplates() *templateSet {
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"login", "setup", "list", "view", "form", "settings", "links", "links_form", "nick"} {
+	for _, name := range []string{"login", "setup", "list", "view", "form", "settings", "decoy", "links", "links_form", "nick", "wallet"} {
 		pages[name] = template.Must(template.New(name).Funcs(tplFuncs).ParseFS(tplFS,
 			"templates/layout.html", "templates/"+name+".html"))
 	}
@@ -95,6 +95,10 @@ type viewData struct {
 	Rec     *recordView
 	Form    *formData
 
+	// подставной контур (decoy): управление доступно только из обычной (не-duress) сессии
+	IsDuress     bool // сессия открыта duress-паролём — скрыть любые следы decoy
+	DecoyEnabled bool // для контура включён decoy (формат keystore v2)
+
 	// фильтр сейфа/ссылок (переиспользуется: списки сейфа и ссылок не рендерятся вместе)
 	Query   string   // свободный поисковый запрос
 	Tag     string   // активный фильтр по тегу
@@ -107,28 +111,32 @@ type viewData struct {
 	// утилита генерации никнеймов
 	Nick *nickView
 
+	// раздел «Кошелёк» (BTC; XMR — Этап 3)
+	Wallet *walletView
+
 	// чат
 	Accounts      []chat.Account
 	ActiveAccount string
 	ConnStatus    string
-	Conversations []chat.Conversation
+	Conversations []convRow
 	Thread        []chat.Message
 	Peer          string
 	AccountID     string
 	Security      chat.SecurityState
-	Contacts      []chat.Contact
+	Contacts      []contactRow
 	Pending       []string
 
 	// единый экран чата: что открыто в основной панели ("peer" | "room" | "search" | "")
 	Selected       string
-	HistoryLimited bool // история треда/комнаты подрезана до лимита
+	ConvToken      string // непрозрачный токен открытого диалога/комнаты (для ссылок/форм — JID не в URL)
+	HistoryLimited bool   // история треда/комнаты подрезана до лимита
 
 	// поиск по истории чата (Selected == "search"; Query переиспользуется как строка запроса)
 	Results        []searchResult
 	ResultsLimited bool // результаты подрезаны до лимита
 
 	// групповые чаты (MUC)
-	Rooms      []chat.RoomConversation
+	Rooms      []roomRow
 	RoomThread []chat.Message
 	Room       string // bare JID комнаты
 	RoomNick   string // наш ник в комнате
@@ -146,6 +154,24 @@ type searchResult struct {
 	Time    time.Time
 	URL     string        // ссылка на /chat?…peer= | …room=
 	Snippet template.HTML // экранированный сниппет тела с <mark> вокруг совпадения
+}
+
+// convRow/contactRow/roomRow — строки списка чата с непрозрачным токеном диалога/комнаты. JID
+// остаётся во встроенной доменной структуре (для отображения и связи с live-обновлениями через
+// data-атрибуты), но в URL идёт только Token — /chat?c=<token>.
+type convRow struct {
+	chat.Conversation
+	Token string
+}
+
+type contactRow struct {
+	chat.Contact
+	Token string
+}
+
+type roomRow struct {
+	chat.RoomConversation
+	Token string
 }
 
 // recordRow — строка списка.

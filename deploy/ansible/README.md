@@ -16,7 +16,9 @@
 | `firewall` | nftables default-deny на вход; egress только то, что нужно Tor/apt/chrony; loopback; валидация ruleset перед применением |
 | `tor_onion` | Tor из официального `deb.torproject.org`; hardened torrc (`Sandbox 1`, `NoExec 1`); restore onion-ключей; onion client-auth; **SSH onion** + client-auth |
 | `foxholed` | сервис-юзер, **assert LUKS**, доставка статического бинаря (+sha256), расширенная systemd-песочница, AppArmor-профиль |
-| `audit_monitoring` | auditd (правила на секреты/конфиги), journald-хардненг, контроль MTA/телеметрии, AIDE (опц.), **пост-деплой self-check** |
+| `monero_node` (opt-in) | `monerod` + `monero-wallet-rpc` как отдельные захардненные сервисы; **egress только через Tor** (onion-only), RPC на loopback; assert LUKS; провенанс бинарников (GPG+sha256); AppArmor |
+| `bitcoin_node` (opt-in) | `bitcoind`, egress только через Tor (`-onlynet=onion`); для BTC-бэкенда **neutrino НЕ нужен** — только путь «свой узел» |
+| `audit_monitoring` | auditd (правила на секреты/конфиги), journald-хардненг, контроль MTA/телеметрии, AIDE (опц.), **пост-деплой self-check** (в т.ч. анти-leak нод) |
 
 ## Предусловия
 
@@ -91,6 +93,39 @@ ansible-playbook site.yml --ask-vault-pass --diff
 
 Теперь sshd слушает только loopback и nftables не пускает clearnet-22. Доступ — только через Tor.
 
+## Крипто-ноды кошелька (опционально; prompts/08, 09)
+
+Для горячих кошельков (раздел «Кошелёк» в UI) нужен источник данных о блокчейне. По умолчанию
+роли нод **выключены** (`deploy_monero_node: false`, `deploy_bitcoin_node: false`).
+
+- **XMR — нужна нода.** Включите `deploy_monero_node: true`. Роль поднимает `monerod` +
+  `monero-wallet-rpc` как отдельные захардненные systemd-сервисы: egress `monerod` наружу — только
+  через **выделенный Tor SocksPort** (stream isolation, `IsolateDestAddr`), RPC — на loopback;
+  `monero-wallet-rpc` говорит лишь с `monerod` по loopback, а его драйвит `foxholed` (флаг
+  `-monero-rpc` проставляется автоматически). Задайте `monero_network` (совпадает с сетью
+  кошелька; старт — `stagenet`) и **реальные onion-пиры** в `monero_onion_peers` (без них monerod
+  может ходить к DNS-сидам). Точные анти-leak-флаги сверяйте с офиц. гайдом getmonero «Tor».
+- **BTC — ноды НЕ нужно** при бэкенде `neutrino` (дефолт): `foxholed` сам ходит к пирам через Tor
+  SOCKS. Роль `bitcoin_node` (`deploy_bitcoin_node: true`) — только для пути «свой полный узел»
+  (`bitcoind -onlynet=onion`, с `-blockfilterindex/-peerblockfilters` под neutrino). Флаги — по
+  офиц. `doc/tor.md` Bitcoin Core.
+
+**Диск:** `monerod` full ~сотни ГБ (pruned меньше — `monero_pruned: true`), `bitcoind` — тоже
+большой (индекс фильтров добавляет). Data-dir нод обязаны лежать на **LUKS** (роль это ассертит).
+
+**Бинарники (провенанс, ВНЕ сервера):** положите проверенные по GPG+sha256 бинарники в
+`roles/monero_node/files/` и `roles/bitcoin_node/files/` (см. их `files/README.md`), запишите
+`monero.sha256` / `bitcoin.sha256` — роли сверяют их при доставке (как `foxholed.sha256`).
+
+**RPC-креды** (`monero-wallet-rpc --rpc-login`) — через Vault (`vault_monero_rpc_user/pass`,
+см. `vault.yml.example`). Пусто = RPC без аутентификации (защита только loopback+firewall).
+⚠ Заданный пароль виден в `ps`/юните root'у — компромисс single-owner.
+
+**Анти-leak (весь смысл):** проверяйте ФАКТИЧЕСКИ, не только по конфигу — `sudo foxhole-selfcheck`
+ассертит, что у нод нет прямых (не-loopback) TCP-соединений и нет UDP:53 (DNS); плюс тройная
+защита: systemd `IPAddressAllow=localhost` (нода физически не откроет clearnet-сокет), nftables
+`meta skuid <node> drop` (belt-and-suspenders), и egress-only-Tor флаги демона.
+
 ## Проверка
 
 ```sh
@@ -111,6 +146,8 @@ ssh ... <onion> 'sudo foxhole-selfcheck'                    # standalone-скр�
 - **nftables default-deny + egress-allowlist** — наружу только Tor/обновления/время.
 - **auditd на onion-ключ и keystore** — детект попыток доступа к секретам.
 - **Tor-only SSH** — административная поверхность тоже за onion + client-auth.
+- **Крипто-ноды egress-only-Tor** (если включены) — тройная защита от clearnet/DNS-leak: systemd
+  `IPAddressAllow=localhost` + nftables owner-drop + onion-only флаги; проверяется self-check'ом (prompts/09).
 
 ## Заметки и компромиссы
 

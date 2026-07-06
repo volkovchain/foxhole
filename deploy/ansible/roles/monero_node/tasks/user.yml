@@ -1,0 +1,31 @@
+---
+- name: Группа monero (system)
+  ansible.builtin.group:
+    name: "{{ monero_group }}"
+    system: true
+
+- name: Пользователь monero (system, nologin)
+  ansible.builtin.user:
+    name: "{{ monero_user }}"
+    group: "{{ monero_group }}"
+    system: true
+    home: "{{ monero_data_dir }}"
+    shell: /usr/sbin/nologin
+    create_home: false
+    password_lock: true
+
+- name: Каталог данных monero (0700, блокчейн + wallet-файлы)
+  ansible.builtin.file:
+    path: "{{ monero_data_dir }}"
+    state: directory
+    owner: "{{ monero_user }}"
+    group: "{{ monero_group }}"
+    mode: "0700"
+
+- name: Каталог wallet-файлов monero-wallet-rpc (0700)
+  ansible.builtin.file:
+    path: "{{ monero_wallet_dir }}"
+    state: directory
+    owner: "{{ monero_user }}"
+    group: "{{ monero_group }}"
+    mode: "0700"

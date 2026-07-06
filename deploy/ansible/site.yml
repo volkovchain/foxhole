@@ -5,6 +5,8 @@
 #   baseline_hardening — ОС-хардненг (SSH-флип на loopback гейтится lockdown-переменной)
 #   tor_onion          — Tor + onion для foxholed И для SSH (поднимает SSH-onion ДО закрытия clearnet)
 #   foxholed           — сервис-юзер, бинарь, systemd-песочница, AppArmor
+#   monero_node        — monerod + monero-wallet-rpc (opt-in deploy_monero_node; egress через Tor)
+#   bitcoin_node       — bitcoind (opt-in deploy_bitcoin_node; для neutrino-MVP НЕ нужен)
 #   audit_monitoring   — auditd/journald (apt-установки ДО firewall-локдауна egress)
 #   firewall           — nftables default-deny ПОСЛЕДНИМ (egress-локдаун после всех apt-операций)
 #   post_tasks         — пост-деплой self-check (после firewall)
@@ -29,6 +31,12 @@
       tags: [tor, onion]
     - role: foxholed
       tags: [foxholed, app]
+    - role: monero_node
+      when: deploy_monero_node | bool
+      tags: [monero, nodes, wallet]
+    - role: bitcoin_node
+      when: deploy_bitcoin_node | bool
+      tags: [bitcoin, nodes, wallet]
     - role: audit_monitoring
       tags: [audit, monitoring]
     - role: firewall

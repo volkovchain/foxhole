@@ -1,0 +1,16 @@
+---
+- name: Systemd-юнит bitcoind (egress onion-only через Tor)
+  ansible.builtin.template:
+    src: bitcoind.service.j2
+    dest: /etc/systemd/system/bitcoind.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart bitcoind
+
+- name: Включить и запустить bitcoind
+  ansible.builtin.systemd_service:
+    name: bitcoind
+    enabled: true
+    state: started
+    daemon_reload: true

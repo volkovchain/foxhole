@@ -95,7 +95,13 @@ a.tag:hover { border-color: var(--accent); color: var(--fg); }
 form.search { display: flex; gap: .5rem; margin: 0 0 1rem; flex-wrap: wrap; align-items: center; }
 form.search input[type=search] { flex: 1; min-width: 12rem; margin: 0; }
 .tagbar { display: flex; flex-wrap: wrap; gap: .35rem; margin: 0 0 1rem; }
-a.tag.active { color: var(--accent-fg); background: var(--accent); border-color: var(--accent); }
+.tag.active { color: var(--accent-fg); background: var(--accent); border-color: var(--accent); }
+/* Теги-фильтры — POST-кнопки (тег не уходит в URL), но выглядят как ссылки-пилюли a.tag.
+   Селектор .tag (класс) перекрывает базовый button по специфичности, кроме font-weight/hover. */
+button.tag { font-weight: 400; }
+button.tag:hover { filter: none; border-color: var(--accent); color: var(--fg); }
+.tagform { display: inline; margin: 0; }
+form.tagbar { padding: 0; border: none; }
 .btn.ghost { background: transparent; border: 1px solid var(--line); color: var(--muted); font-weight: 600; }
 .btn.ghost:hover { border-color: var(--accent); color: var(--fg); filter: none; }
 td.tags { max-width: 16rem; }

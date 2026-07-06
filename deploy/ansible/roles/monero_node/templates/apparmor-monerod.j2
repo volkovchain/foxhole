@@ -1,0 +1,33 @@
+# {{ ansible_managed }}
+# AppArmor-профиль monerod — defense-in-depth поверх systemd-песочницы.
+# Сначала complain (логирует), после проверки `journalctl -k | grep monerod` на DENIED — enforce.
+#include <tunables/global>
+
+profile monerod {{ monerod_bin_path }} flags=(attach_disconnected,mediate_deleted) {
+  #include <abstractions/base>
+  #include <abstractions/nameservice>
+
+  # Сеть: только исходящий TCP к локальному Tor SOCKS (egress) + локальный RPC.
+  network inet stream,
+  network inet6 stream,
+  network unix stream,
+
+  {{ monerod_bin_path }} mr,
+
+  # Данные ноды: блокчейн + wallet-файлы (LMDB).
+  {{ monero_data_dir }}/ rw,
+  {{ monero_data_dir }}/** rwk,
+
+  /etc/ssl/certs/ r,
+  /etc/ssl/certs/** r,
+  @{PROC}/sys/kernel/random/uuid r,
+  owner @{PROC}/@{pid}/maps r,
+  owner @{PROC}/@{pid}/cmdline r,
+  owner @{PROC}/@{pid}/stat r,
+
+  deny /etc/shadow r,
+  deny /etc/gshadow r,
+  deny ptrace,
+  deny mount,
+  deny /root/** rwklx,
+}

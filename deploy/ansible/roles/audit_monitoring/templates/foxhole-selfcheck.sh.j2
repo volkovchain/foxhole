@@ -89,6 +89,33 @@ else
 fi
 {% endif %}
 
+{% if deploy_monero_node %}
+# 9m) Monero-ноды: активны, RPC только loopback, нет прямого (не-Tor) egress.
+for svc in monerod monero-wallet-rpc; do
+  if [ "$(systemctl is-active "$svc" 2>/dev/null)" = "active" ]; then ok "$svc active"; else bad "$svc не active"; fi
+done
+if grep -q "127.0.0.1:{{ monero_wallet_rpc_port }}" <<<"$listen" \
+   && ! grep -Eq "(0\.0\.0\.0|\[::\]|\*):{{ monero_wallet_rpc_port }}" <<<"$listen"; then
+  ok "monero-wallet-rpc RPC только на 127.0.0.1:{{ monero_wallet_rpc_port }}"
+else
+  bad "monero-wallet-rpc RPC НЕ только на loopback"
+fi
+mono_ext="$(ss -H -tnp state established 2>/dev/null | grep -E '"monerod"' | grep -Ev '127\.0\.0\.1|\[::1\]' || true)"
+[ -z "$mono_ext" ] && ok "monerod: нет прямых (не-loopback) TCP-соединений (egress через Tor)" \
+  || bad "monerod имеет не-loopback соединения (возможен clearnet-leak): $mono_ext"
+mono_dns="$(ss -H -unp 2>/dev/null | grep -E ':53 ' | grep -E '"monerod"|"monero-wallet' || true)"
+[ -z "$mono_dns" ] && ok "monerod: нет UDP:53 (DNS) egress" || bad "monerod делает DNS-запросы: $mono_dns"
+{% endif %}
+{% if deploy_bitcoin_node %}
+# 9b) bitcoind: активен, нет прямого (не-Tor) egress, нет DNS.
+if [ "$(systemctl is-active bitcoind 2>/dev/null)" = "active" ]; then ok "bitcoind active"; else bad "bitcoind не active"; fi
+btc_ext="$(ss -H -tnp state established 2>/dev/null | grep -E '"bitcoind"' | grep -Ev '127\.0\.0\.1|\[::1\]' || true)"
+[ -z "$btc_ext" ] && ok "bitcoind: нет прямых (не-loopback) TCP-соединений (egress через Tor)" \
+  || bad "bitcoind имеет не-loopback соединения (возможен clearnet-leak): $btc_ext"
+btc_dns="$(ss -H -unp 2>/dev/null | grep -E ':53 ' | grep -E '"bitcoind"' || true)"
+[ -z "$btc_dns" ] && ok "bitcoind: нет UDP:53 (DNS) egress" || bad "bitcoind делает DNS-запросы: $btc_dns"
+{% endif %}
+
 # 10) обзор нелокальных листенеров
 nonlocal="$(ss -H -ltn 2>/dev/null | grep -Eo '(0\.0\.0\.0|\[::\]|\*):[0-9]+' | sort -u)"
 [ -n "$nonlocal" ] && note "нелокальные листенеры (sshd:22 ожидаем только в bootstrap): $nonlocal"

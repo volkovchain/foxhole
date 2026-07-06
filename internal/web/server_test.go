@@ -30,6 +30,11 @@ func newTestServer(t *testing.T) (*Server, *clock, *contour.Contour) {
 	c.Params = testKDF
 	clk := &clock{t: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)}
 	s := NewServer(Config{Contour: c, IdleTimeout: 15 * time.Minute, Now: clk.now})
+	// Останавливаем сессию (движок чата + его горутины, chain-клиент кошелька) ДО удаления
+	// t.TempDir: иначе фоновая персистентность (напр. loopback-эхо → chat.dat) может писать в
+	// каталог во время RemoveAll и ронять cleanup («directory not empty»). Cleanup LIFO —
+	// зарегистрирован после t.TempDir, поэтому выполняется раньше его удаления.
+	t.Cleanup(s.Lock)
 	return s, clk, c
 }
 
@@ -232,12 +237,12 @@ func TestVaultSearchAndTagFilter(t *testing.T) {
 	if !strings.Contains(all, `name="q"`) {
 		t.Fatalf("нет формы поиска: %s", all)
 	}
-	if !strings.Contains(all, `href="/vault?tag=work"`) {
-		t.Fatalf("нет ссылки фильтра по тегу work: %s", all)
+	if !strings.Contains(all, `name="tag" value="work"`) {
+		t.Fatalf("нет кнопки фильтра по тегу work: %s", all)
 	}
 
-	// фильтр по тегу work → GitHub и AWS, без Mail; активный чип помечен
-	work := body(t, mustGet(t, cl, ts.URL+"/vault?tag=work"))
+	// фильтр по тегу work (POST — тег не уходит в URL) → GitHub и AWS, без Mail; активный чип помечен
+	work := body(t, mustPostForm(t, cl, ts.URL+"/vault/search", url.Values{"csrf": {csrf}, "tag": {"work"}}))
 	if !strings.Contains(work, ">GitHub<") || !strings.Contains(work, ">AWS<") {
 		t.Fatalf("фильтр work должен содержать GitHub и AWS: %s", work)
 	}
@@ -248,14 +253,14 @@ func TestVaultSearchAndTagFilter(t *testing.T) {
 		t.Fatalf("активный тег не помечен классом active: %s", work)
 	}
 
-	// свободный поиск q=git → только GitHub
-	git := body(t, mustGet(t, cl, ts.URL+"/vault?q=git"))
+	// свободный поиск q=git (POST) → только GitHub
+	git := body(t, mustPostForm(t, cl, ts.URL+"/vault/search", url.Values{"csrf": {csrf}, "q": {"git"}}))
 	if !strings.Contains(git, ">GitHub<") || strings.Contains(git, ">AWS<") || strings.Contains(git, ">Mail<") {
 		t.Fatalf("поиск git должен дать только GitHub: %s", git)
 	}
 
 	// несуществующий тег → «Ничего не найдено»
-	none := body(t, mustGet(t, cl, ts.URL+"/vault?tag=несуществующий"))
+	none := body(t, mustPostForm(t, cl, ts.URL+"/vault/search", url.Values{"csrf": {csrf}, "tag": {"несуществующий"}}))
 	if !strings.Contains(none, "Ничего не найдено") {
 		t.Fatalf("ожидалось «Ничего не найдено»: %s", none)
 	}
@@ -319,7 +324,7 @@ func TestTOTPCreateAndView(t *testing.T) {
 	}
 
 	// Инвариант: сид не попадает в поиск (Filter исключает Secret).
-	found := body(t, mustGet(t, cl, ts.URL+"/vault?q=GEZDGNBV"))
+	found := body(t, mustPostForm(t, cl, ts.URL+"/vault/search", url.Values{"csrf": {csrf}, "q": {"GEZDGNBV"}}))
 	if !strings.Contains(found, "Ничего не найдено") {
 		t.Fatalf("поиск по сиду не должен ничего находить: %s", found)
 	}
@@ -514,6 +519,17 @@ func TestLoginBackoff(t *testing.T) {
 func mustGet(t *testing.T, cl *http.Client, u string) *http.Response {
 	t.Helper()
 	resp, err := cl.Get(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp
+}
+
+// mustPostForm отправляет POST-форму (без следования редиректу — как newClient) и возвращает
+// ответ. Используется там, где поиск/фильтр переехали с GET-query на POST (запрос не в URL).
+func mustPostForm(t *testing.T, cl *http.Client, u string, form url.Values) *http.Response {
+	t.Helper()
+	resp, err := cl.PostForm(u, form)
 	if err != nil {
 		t.Fatal(err)
 	}

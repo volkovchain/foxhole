@@ -1,0 +1,69 @@
+# {{ ansible_managed }}
+# monero-wallet-rpc — RPC, который драйвит foxholed (баланс/адреса/история/переводы). Общается
+# ТОЛЬКО с monerod по loopback; наружу сам не ходит (сеть — забота monerod). RPC слушает loopback.
+# Пароль wallet-файла передаёт foxholed через open_wallet (здесь его нет). ⚠ --rpc-login (если
+# задан) виден в `ps`/юните root'у — компромисс single-owner; иначе RPC защищён loopback+firewall.
+[Unit]
+Description=Monero wallet RPC (driven by foxholed over loopback)
+After=network-online.target monerod.service
+Wants=monerod.service
+
+[Service]
+Type=simple
+User={{ monero_user }}
+Group={{ monero_group }}
+ExecStart={{ monero_wallet_rpc_bin_path }} --non-interactive \
+{% if monero_network != 'mainnet' %}
+    --{{ monero_network }} \
+{% endif %}
+    --rpc-bind-ip {{ monero_rpc_host }} --rpc-bind-port {{ monero_wallet_rpc_port }} \
+    --daemon-address {{ monero_rpc_host }}:{{ monerod_rpc_port }} --trusted-daemon \
+    --wallet-dir {{ monero_wallet_dir }} \
+{% if monero_rpc_user | length > 0 %}
+    --rpc-login {{ monero_rpc_user }}:{{ monero_rpc_pass }} \
+{% else %}
+    --disable-rpc-login \
+{% endif %}
+    --log-level 0
+
+Restart=on-failure
+RestartSec=5
+
+# --- Песочница ---
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths={{ monero_data_dir }}
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateMounts=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+{% if monero_mdwe %}
+MemoryDenyWriteExecute=yes
+{% endif %}
+RemoveIPC=yes
+UMask=0077
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @mount @swap @reboot @raw-io @obsolete @debug @module @clock @cpu-emulation
+LimitCORE=0
+
+# --- Сеть: только loopback (говорит лишь с monerod и принимает RPC от foxholed). ---
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressAllow=localhost
+IPAddressDeny=any
+
+[Install]
+WantedBy=multi-user.target

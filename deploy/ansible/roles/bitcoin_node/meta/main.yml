@@ -1,0 +1,15 @@
+---
+galaxy_info:
+  role_name: bitcoin_node
+  author: Foxhole owner
+  description: bitcoind как захардненный systemd-сервис, egress только через Tor (onion-only)
+  license: MIT
+  min_ansible_version: "2.15"
+  platforms:
+    - name: Debian
+      versions:
+        - bookworm
+    - name: Ubuntu
+      versions:
+        - noble
+dependencies: []

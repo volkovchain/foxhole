@@ -6,7 +6,7 @@
 <dl class="fields">
   {{if .Rec.Username}}<dt>Логин</dt><dd>{{.Rec.Username}}</dd>{{end}}
   {{if .Rec.Host}}<dt>Хост/URL</dt><dd>{{.Rec.Host}}</dd>{{end}}
-  {{if .Rec.Tags}}<dt>Теги</dt><dd>{{range .Rec.Tags}}<a href="/vault?tag={{.}}" class="tag">{{.}}</a> {{end}}</dd>{{end}}
+  {{if .Rec.Tags}}<dt>Теги</dt><dd><form method="post" action="/vault/search" class="tagform"><input type="hidden" name="csrf" value="{{.CSRF}}">{{range .Rec.Tags}}<button type="submit" name="tag" value="{{.}}" class="tag">{{.}}</button> {{end}}</form></dd>{{end}}
   {{if .Rec.Notes}}<dt>Заметки</dt><dd>{{.Rec.Notes}}</dd>{{end}}
   {{if .Rec.NextDue}}<dt>Ротация</dt>
     <dd>каждые {{.Rec.RotationPeriodDays}} дн., следующая {{.Rec.NextDue}}

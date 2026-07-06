@@ -1,0 +1,45 @@
+---
+- name: Проверить наличие bitcoind на контроллере
+  ansible.builtin.stat:
+    path: "{{ role_path }}/files/bitcoind"
+  delegate_to: localhost
+  become: false
+  run_once: true
+  register: bitcoin_bin_local
+
+- name: Отказать, если bitcoind не подготовлен
+  ansible.builtin.assert:
+    that:
+      - bitcoin_bin_local.stat.exists
+    fail_msg: >-
+      В roles/bitcoin_node/files/ нет bitcoind. Скачайте официальный релиз bitcoincore.org,
+      ПРОВЕРЬТЕ SHA256SUMS + GPG (builder-keys) ВНЕ сервера, положите bitcoind сюда и запишите
+      bitcoin.sha256 (sha256sum bitcoind > bitcoin.sha256).
+
+- name: Проверить наличие bitcoin.sha256
+  ansible.builtin.stat:
+    path: "{{ role_path }}/files/bitcoin.sha256"
+  delegate_to: localhost
+  become: false
+  run_once: true
+  register: bitcoin_sha_file
+
+- name: Сверить контрольную сумму bitcoind (провенанс сборки)
+  ansible.builtin.command:
+    cmd: sha256sum -c bitcoin.sha256
+    chdir: "{{ role_path }}/files"
+  delegate_to: localhost
+  become: false
+  run_once: true
+  changed_when: false
+  check_mode: false
+  when: bitcoin_sha_file.stat.exists
+
+- name: Доставить bitcoind на сервер
+  ansible.builtin.copy:
+    src: bitcoind
+    dest: "{{ bitcoind_bin_path }}"
+    owner: root
+    group: root
+    mode: "0755"
+  notify: Restart bitcoind

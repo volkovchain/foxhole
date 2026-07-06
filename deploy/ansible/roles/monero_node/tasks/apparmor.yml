@@ -1,0 +1,40 @@
+---
+- name: Проверить, активен ли AppArmor
+  ansible.builtin.command: aa-status --enabled
+  register: monero_aa_active
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Развернуть AppArmor-профиль monerod
+  ansible.builtin.template:
+    src: apparmor-monerod.j2
+    dest: /etc/apparmor.d/usr.local.bin.monerod
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload apparmor monerod
+  when: monero_aa_active.rc == 0
+
+- name: Развернуть AppArmor-профиль monero-wallet-rpc
+  ansible.builtin.template:
+    src: apparmor-monero-wallet-rpc.j2
+    dest: /etc/apparmor.d/usr.local.bin.monero-wallet-rpc
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload apparmor monero-wallet-rpc
+  when: monero_aa_active.rc == 0
+
+- name: Применить изменения профилей немедленно
+  ansible.builtin.meta: flush_handlers
+
+- name: Выставить режим профилей (enforce/complain)
+  ansible.builtin.command: >-
+    {{ 'aa-enforce' if monero_apparmor_enforce else 'aa-complain' }}
+    /etc/apparmor.d/{{ item }}
+  loop:
+    - usr.local.bin.monerod
+    - usr.local.bin.monero-wallet-rpc
+  changed_when: false
+  when: monero_aa_active.rc == 0

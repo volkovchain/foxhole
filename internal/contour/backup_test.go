@@ -271,6 +271,81 @@ func TestRestoreCleansUpOnFailure(t *testing.T) {
 	}
 }
 
+// TestBackupExcludesDecoy — бэкап (Модель 1, MVP) НЕ несёт подставной контур: экспортируются
+// только реальные разделы. После restore контур — без decoy (v1); decoy включается заново.
+// Осознанное ограничение (docs/04 §7): перенос decoy в .foxbak — отдельный follow-up. Тест
+// фиксирует поведение явно, чтобы decoy случайно не «протёк» в офлайн-копию.
+func TestBackupExcludesDecoy(t *testing.T) {
+	src := newContour(t)
+	if err := src.Init([]byte("login"), []byte("duress")); err != nil {
+		t.Fatal(err)
+	}
+	s, _, err := src.Unlock([]byte("login"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Vault().Add(vault.Record{Title: "RealGitHub", Secret: "real"}); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	seedDecoy(t, src, []byte("login"), vault.Record{Title: "DecoyNetflix", Secret: "fake"})
+
+	s2, _, err := src.Unlock([]byte("login"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	backupFile := filepath.Join(t.TempDir(), "c.foxbak")
+	if err := s2.ExportBackup(backupFile, []byte("bpw")); err != nil {
+		t.Fatal(err)
+	}
+	s2.Close()
+
+	// В самом .foxbak — только реальные секции, никаких decoy-*/decoy.key.
+	data, err := os.ReadFile(backupFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, secs, err := crypto.ImportBackup(data, []byte("bpw"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sec := range secs {
+		switch sec.Name {
+		case "vault.dat", "chat.dat", "links.dat", "wallet.dat": // ок — реальные разделы
+		default:
+			t.Fatalf("бэкап содержит неожиданную секцию (утечка decoy?): %q", sec.Name)
+		}
+	}
+
+	// restore → контур с реальными данными и БЕЗ decoy.
+	dst := New(t.TempDir())
+	dst.Params = testParams
+	if err := dst.Restore(backupFile, []byte("bpw"), []byte("nl"), []byte("nd")); err != nil {
+		t.Fatal(err)
+	}
+	rs, outcome, err := dst.Unlock([]byte("nl"))
+	if err != nil || outcome != Normal {
+		t.Fatalf("Unlock после restore: outcome=%v err=%v", outcome, err)
+	}
+	defer rs.Close()
+	if recs := rs.Vault().List(); len(recs) != 1 || recs[0].Title != "RealGitHub" {
+		t.Fatalf("реальные данные не восстановлены: %+v", recs)
+	}
+	if rs.HasDecoy() {
+		t.Fatal("восстановленный контур не должен иметь decoy (v1)")
+	}
+	if _, err := rs.OpenDecoy(); err != ErrNoDecoy {
+		t.Fatalf("OpenDecoy после restore: err=%v, want ErrNoDecoy", err)
+	}
+	// decoy включается заново на восстановленном контуре.
+	if err := rs.EnableDecoy([]byte("nd2")); err != nil {
+		t.Fatalf("повторное включение decoy после restore: %v", err)
+	}
+	if !rs.HasDecoy() {
+		t.Fatal("после EnableDecoy восстановленный контур должен стать v2")
+	}
+}
+
 // TestRestoreRejectsBadSectionName — крафтнутый бэкап с traversal-именем секции отвергается, и
 // на диск ничего не пишется (path-traversal defense).
 func TestRestoreRejectsBadSectionName(t *testing.T) {
