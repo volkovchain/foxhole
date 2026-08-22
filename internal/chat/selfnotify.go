@@ -41,5 +41,9 @@ func (e *Engine) NotifySelf(accID, body string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	return n.NotifySelf(ctx, body)
+	err := n.NotifySelf(ctx, body)
+	if err != nil {
+		e.setErr(err)
+	}
+	return err
 }

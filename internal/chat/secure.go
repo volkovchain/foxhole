@@ -9,6 +9,11 @@ import (
 // ErrSecureUnsupported — активный транспорт не поддерживает E2E-шифрование (например loopback).
 var ErrSecureUnsupported = errors.New("chat: транспорт не поддерживает E2E-шифрование")
 
+// ErrSecureSessionPending означает, что отправка инициировала защищённую сессию, но тело
+// сообщения намеренно не было поставлено в скрытую очередь: после установления OTR пользователь
+// должен повторить отправку. Это исключает ложную запись «отправлено», если AKE позднее сорвётся.
+var ErrSecureSessionPending = errors.New("chat: защищённая сессия устанавливается; повторите отправку")
+
 // SMPStatus — состояние верификации собеседника по SMP (Socialist Millionaire Protocol):
 // сверка общего секрета поверх OTR без раскрытия секрета и без ручного чтения отпечатков.
 type SMPStatus int
@@ -62,10 +67,19 @@ type Securable interface {
 
 // secureOp выполняет операцию на активном Securable-транспорте с таймаутом.
 func (e *Engine) secureOp(accID string, fn func(context.Context, Securable) error) error {
-	tr, ok := e.activeSecurable(accID)
-	if !ok {
-		return e.secureUnavailable(accID)
+	e.mu.Lock()
+	if e.state != Connected || e.accID != accID || e.tr == nil {
+		e.mu.Unlock()
+		return errNotConnected
 	}
+	tr, ok := e.tr.(Securable)
+	if !ok {
+		e.mu.Unlock()
+		return ErrSecureUnsupported
+	}
+	e.wg.Add(1)
+	e.mu.Unlock()
+	defer e.wg.Done()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	return fn(ctx, tr)
@@ -109,32 +123,18 @@ func (e *Engine) AbortSMP(accID, peer string) error {
 // SecurityState возвращает состояние шифрования с собеседником (или {Supported:false}, если
 // учётка не подключена либо транспорт не поддерживает E2E).
 func (e *Engine) SecurityState(accID, peer string) SecurityState {
-	tr, ok := e.activeSecurable(accID)
-	if !ok {
+	e.mu.Lock()
+	if e.state != Connected || e.accID != accID || e.tr == nil {
+		e.mu.Unlock()
 		return SecurityState{}
 	}
-	return tr.SecurityState(peer)
-}
-
-// activeSecurable возвращает активный транспорт как Securable, если учётка accID подключена
-// и транспорт поддерживает E2E.
-func (e *Engine) activeSecurable(accID string) (Securable, bool) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.state != Connected || e.accID != accID || e.tr == nil {
-		return nil, false
+	tr, ok := e.tr.(Securable)
+	if !ok {
+		e.mu.Unlock()
+		return SecurityState{}
 	}
-	s, ok := e.tr.(Securable)
-	return s, ok
-}
-
-// secureUnavailable различает «не подключено» и «транспорт без E2E» для понятной ошибки.
-func (e *Engine) secureUnavailable(accID string) error {
-	e.mu.Lock()
-	connected := e.state == Connected && e.accID == accID
+	e.wg.Add(1)
 	e.mu.Unlock()
-	if !connected {
-		return errNotConnected
-	}
-	return ErrSecureUnsupported
+	defer e.wg.Done()
+	return tr.SecurityState(peer)
 }

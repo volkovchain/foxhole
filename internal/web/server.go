@@ -1,7 +1,8 @@
 // Package web реализует web-UI Foxhole — однопользовательский сервис, рассчитанный на
-// публикацию как Tor hidden service и доступ из Tor Browser. UI без JavaScript (строгий CSP),
-// серверный рендеринг, сессия с idle-lock и stateful-backoff на вход. Вход duress-паролём
-// прозрачно уничтожает контур и подменяет его пустым (см. internal/contour).
+// публикацию как Tor hidden service и доступ из Tor Browser. UI server-rendered; внутри
+// разблокированного контура есть self-hosted progressive enhancement, а auth-пути остаются без JS.
+// Сессия использует idle-lock и stateful-backoff. Duress-вход уничтожает реальный контур и
+// открывает подставной (см. internal/contour).
 package web
 
 import (
@@ -75,6 +76,7 @@ type Server struct {
 	moneroRPCUser      string
 	moneroRPCPass      string
 
+	loginMu   sync.Mutex // сериализует Argon2id/backoff: одновременно выполняется только один login
 	mu        sync.Mutex
 	sess      *contour.Session
 	engine    *chat.Engine
@@ -85,6 +87,7 @@ type Server struct {
 	lastSeen  time.Time
 	failCount int
 	lockUntil time.Time
+	preAuth   string               // synchronizer token для /setup и /login до появления сессии
 	reminded  map[string]time.Time // ID записи сейфа → время последнего напоминания о ротации
 
 	// convTok/convByKey — непрозрачные токены диалогов/комнат текущей сессии. JID собеседника
@@ -132,6 +135,7 @@ func NewServer(cfg Config) *Server {
 		moneroRPCAddr:      cfg.MoneroRPCAddr,
 		moneroRPCUser:      cfg.MoneroRPCUser,
 		moneroRPCPass:      cfg.MoneroRPCPass,
+		preAuth:            randToken(),
 		reminded:           map[string]time.Time{},
 		convTok:            map[string]convRef{},
 		convByKey:          map[string]string{},
@@ -409,6 +413,24 @@ func (s *Server) checkCSRF(r *http.Request) bool {
 	return want != "" && subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
 }
 
+func (s *Server) checkPreAuthCSRF(r *http.Request) bool {
+	s.mu.Lock()
+	want := s.preAuth
+	s.mu.Unlock()
+	got := r.PostFormValue("csrf")
+	return want != "" && subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
+}
+
+func (s *Server) preAuthCSRF() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.preAuth
+}
+
+func (s *Server) rotatePreAuthCSRFLocked() {
+	s.preAuth = randToken()
+}
+
 // --- управление сессией (требует удержания s.mu, кроме отмеченных) ---
 
 // establishLocked заменяет текущую сессию новой и выставляет токены. Держит s.mu.
@@ -528,6 +550,10 @@ func (s *Server) handleAppJS(w http.ResponseWriter, _ *http.Request) {
 
 func redirect(w http.ResponseWriter, r *http.Request, to string) {
 	http.Redirect(w, r, to, http.StatusSeeOther)
+}
+
+func operationError(w http.ResponseWriter) {
+	http.Error(w, "операция не выполнена; данные не были сохранены", http.StatusInternalServerError)
 }
 
 func randToken() string {

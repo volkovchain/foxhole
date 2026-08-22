@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -59,7 +60,8 @@ func body(t *testing.T, resp *http.Response) string {
 
 func doLogin(t *testing.T, cl *http.Client, base, pw string) *http.Response {
 	t.Helper()
-	resp, err := cl.PostForm(base+"/login", url.Values{"password": {pw}})
+	token := grabToken(t, cl, base+"/")
+	resp, err := cl.PostForm(base+"/login", url.Values{"csrf": {token}, "password": {pw}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +70,9 @@ func doLogin(t *testing.T, cl *http.Client, base, pw string) *http.Response {
 
 func doSetup(t *testing.T, cl *http.Client, base, login, duress string) {
 	t.Helper()
+	token := grabToken(t, cl, base+"/")
 	resp, err := cl.PostForm(base+"/setup", url.Values{
+		"csrf":  {token},
 		"login": {login}, "login_confirm": {login},
 		"duress": {duress}, "duress_confirm": {duress},
 	})
@@ -88,13 +92,18 @@ var (
 
 func grabCSRF(t *testing.T, cl *http.Client, base string) string {
 	t.Helper()
-	resp, err := cl.Get(base + "/vault/new")
+	return grabToken(t, cl, base+"/vault/new")
+}
+
+func grabToken(t *testing.T, cl *http.Client, endpoint string) string {
+	t.Helper()
+	resp, err := cl.Get(endpoint)
 	if err != nil {
 		t.Fatal(err)
 	}
 	m := csrfRe.FindStringSubmatch(body(t, resp))
 	if m == nil {
-		t.Fatal("csrf-токен не найден на /vault/new")
+		t.Fatalf("csrf-токен не найден на %s", endpoint)
 	}
 	return m[1]
 }
@@ -411,6 +420,54 @@ func TestCSRFRejected(t *testing.T) {
 	}
 }
 
+func TestPreAuthCSRFRejected(t *testing.T) {
+	s, _, c := newTestServer(t)
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+	cl := newClient(t)
+	token := grabToken(t, cl, ts.URL+"/")
+	invalid, err := cl.PostForm(ts.URL+"/setup", url.Values{"csrf": {token}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalidBody := body(t, invalid)
+	if !strings.Contains(invalidBody, `name="csrf" value="`+token+`"`) {
+		t.Fatal("setup-форма после validation error потеряла pre-auth CSRF")
+	}
+
+	resp, err := cl.PostForm(ts.URL+"/setup", url.Values{
+		"login": {"login"}, "login_confirm": {"login"},
+		"duress": {"duress"}, "duress_confirm": {"duress"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("setup без csrf: status=%d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	if c.Exists() {
+		t.Fatal("setup без csrf не должен создавать контур")
+	}
+
+	if err := c.Init([]byte("login"), []byte("duress")); err != nil {
+		t.Fatal(err)
+	}
+	resp, err = cl.PostForm(ts.URL+"/login", url.Values{"password": {"duress"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("login без csrf: status=%d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	sess, outcome, err := c.Unlock([]byte("login"))
+	if err != nil || outcome != contour.Normal {
+		t.Fatalf("cross-origin duress должен быть отклонён: outcome=%v err=%v", outcome, err)
+	}
+	sess.Close()
+}
+
 func TestDuressWipesAndReincarnates(t *testing.T) {
 	s, clk, c := newTestServer(t)
 	if err := c.Init([]byte("login"), []byte("duress")); err != nil {
@@ -499,8 +556,12 @@ func TestLoginBackoff(t *testing.T) {
 
 	// неверная попытка → ставит lockUntil
 	wrong := doLogin(t, cl, ts.URL, "nope")
-	if !strings.Contains(body(t, wrong), "неверный пароль") {
+	wrongBody := body(t, wrong)
+	if !strings.Contains(wrongBody, "неверный пароль") {
 		t.Fatal("ожидалась ошибка пароля")
+	}
+	if csrfRe.FindStringSubmatch(wrongBody) == nil {
+		t.Fatal("login-форма после ошибки потеряла pre-auth CSRF")
 	}
 	// корректный пароль, но в окне backoff (часы заморожены) → блок
 	blocked := doLogin(t, cl, ts.URL, "login")
@@ -514,6 +575,57 @@ func TestLoginBackoff(t *testing.T) {
 		t.Fatalf("после backoff вход не прошёл: %d", ok.StatusCode)
 	}
 	ok.Body.Close()
+}
+
+func TestConcurrentLoginSerializedBeforeBackoffCheck(t *testing.T) {
+	s, _, c := newTestServer(t)
+	if err := c.Init([]byte("login"), []byte("duress")); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+	cl := newClient(t)
+	token := grabToken(t, cl, ts.URL+"/")
+
+	// Удерживаем gate, чтобы оба запроса гарантированно дошли до одной очереди до первого KDF.
+	s.loginMu.Lock()
+	var wg sync.WaitGroup
+	bodies := make(chan string, 2)
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp, err := cl.PostForm(ts.URL+"/login", url.Values{"csrf": {token}, "password": {"wrong"}})
+			if err != nil {
+				bodies <- err.Error()
+				return
+			}
+			b, readErr := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if readErr != nil {
+				bodies <- readErr.Error()
+				return
+			}
+			bodies <- string(b)
+		}()
+	}
+	time.Sleep(20 * time.Millisecond)
+	s.loginMu.Unlock()
+	wg.Wait()
+	close(bodies)
+
+	wrong, blocked := 0, 0
+	for b := range bodies {
+		if strings.Contains(b, "неверный пароль") {
+			wrong++
+		}
+		if strings.Contains(b, "слишком много попыток") {
+			blocked++
+		}
+	}
+	if wrong != 1 || blocked != 1 {
+		t.Fatalf("ожидалась одна KDF-попытка и один backoff: wrong=%d blocked=%d", wrong, blocked)
+	}
 }
 
 func mustGet(t *testing.T, cl *http.Client, u string) *http.Response {

@@ -3,8 +3,9 @@
 // chat.Transport, а управление сессией (старт/стоп/состояние) — через chat.Securable.
 //
 // Модель: на каждого собеседника — отдельная otr3.Conversation. Политика requireEncryption:
-// открытый текст по сети не отправляется НИКОГДА — первое сообщение инициирует AKE и
-// дошифровывается после установления сессии. Долговременный ключ учётки (DSA) генерируется
+// открытый текст по сети не отправляется НИКОГДА — первое сообщение инициирует AKE, но само
+// тело не ставится в скрытую очередь: после установления сессии отправку нужно повторить.
+// Долговременный ключ учётки (DSA) генерируется
 // один раз и хранится в chat.Store под тем же DEK (попадает под duress crypto-erase).
 package otr
 
@@ -67,8 +68,9 @@ type Layer struct {
 	inner chat.Transport
 	key   *otr3.DSAPrivateKey
 
-	ctx context.Context // контекст активного Connect (для отправок из readLoop)
-	out chan chat.IncomingMessage
+	ctx  context.Context // внутренний lifetime-контекст (для отправок из readLoop/backpressure)
+	stop context.CancelFunc
+	out  chan chat.IncomingMessage
 
 	mu    sync.Mutex
 	convs map[string]*peerConv
@@ -153,7 +155,9 @@ func (l *Layer) Connect(ctx context.Context) (<-chan chat.IncomingMessage, error
 	if err != nil {
 		return nil, err
 	}
-	l.ctx = ctx
+	runCtx, stop := context.WithCancel(context.Background())
+	l.ctx = runCtx
+	l.stop = stop
 	l.out = make(chan chat.IncomingMessage, 32)
 	go l.readLoop(inCh)
 	return l.out, nil
@@ -162,25 +166,34 @@ func (l *Layer) Connect(ctx context.Context) (<-chan chat.IncomingMessage, error
 func (l *Layer) readLoop(inCh <-chan chat.IncomingMessage) {
 	defer close(l.out)
 	for msg := range inCh {
-		l.handleIncoming(msg)
+		if err := l.handleIncoming(msg); err != nil {
+			_ = l.inner.Close()
+			return
+		}
 	}
 }
 
 // handleIncoming пропускает входящую стэнзу через OTR: служебные сообщения AKE порождают
 // ответы (отправляются обратно), сообщения-данные расшифровываются и уходят наверх.
-func (l *Layer) handleIncoming(msg chat.IncomingMessage) {
+func (l *Layer) handleIncoming(msg chat.IncomingMessage) error {
 	// Групповые (MUC) сообщения не проходят через OTR (OTR — это 1:1; E2E для групп — OMEMO,
 	// отложено). Пропускаем напрямую наверх.
 	if msg.Room {
-		l.out <- msg
-		return
+		return l.deliver(msg)
 	}
 	pc := l.conv(msg.Peer)
 	pc.mu.Lock()
-	plain, toSend, _ := pc.c.Receive(otr3.ValidMessage(msg.Body))
+	plain, toSend, receiveErr := pc.c.Receive(otr3.ValidMessage(msg.Body))
+	if receiveErr != nil {
+		pc.mu.Unlock()
+		return receiveErr
+	}
 	// Ответы AKE/heartbeat шлём под тем же мьютексом — сохраняем порядок стэнз для пира.
 	for _, w := range toSend {
-		_ = l.inner.Send(l.sendCtx(), msg.Peer, string(w))
+		if err := l.inner.Send(l.sendCtx(), msg.Peer, string(w)); err != nil {
+			pc.mu.Unlock()
+			return err
+		}
 	}
 	pc.mu.Unlock()
 	// Наверх отдаём вне мьютекса, чтобы backpressure потребителя не блокировал OTR-сессию.
@@ -189,16 +202,33 @@ func (l *Layer) handleIncoming(msg chat.IncomingMessage) {
 	if len(plain) > 0 {
 		up := msg
 		up.Body = string(plain)
-		l.out <- up
+		return l.deliver(up)
+	}
+	return nil
+}
+
+func (l *Layer) deliver(msg chat.IncomingMessage) error {
+	select {
+	case l.out <- msg:
+		return nil
+	case <-l.ctx.Done():
+		return l.ctx.Err()
 	}
 }
 
 // Send шифрует тело и отправляет результат(ы) через inner-транспорт. До установления сессии
-// (requireEncryption) тело ставится в очередь внутри otr3 и дошифровывается после AKE.
+// отправляет только OTR query и возвращает ErrSecureSessionPending: тело не считается
+// отправленным и не может потеряться из-за отложенной ошибки AKE.
 func (l *Layer) Send(ctx context.Context, peer, body string) error {
 	pc := l.conv(peer)
 	pc.mu.Lock()
 	defer pc.mu.Unlock()
+	if !pc.c.IsEncrypted() {
+		if err := l.inner.Send(ctx, peer, string(pc.c.QueryMessage())); err != nil {
+			return err
+		}
+		return chat.ErrSecureSessionPending
+	}
 	wires, err := pc.c.Send(otr3.ValidMessage(body))
 	if err != nil {
 		return err
@@ -399,6 +429,9 @@ func (l *Layer) groupOp(fn func(chat.GroupChat) error) error {
 
 // Close закрывает inner-транспорт (readLoop завершится по закрытию его канала).
 func (l *Layer) Close() error {
+	if l.stop != nil {
+		l.stop()
+	}
 	return l.inner.Close()
 }
 

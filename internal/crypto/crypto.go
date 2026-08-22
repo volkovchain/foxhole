@@ -10,6 +10,8 @@ package crypto
 import (
 	"crypto/rand"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -107,8 +109,7 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 	if err := os.Rename(tmpName, path); err != nil {
 		return err
 	}
-	syncDir(dir)
-	return nil
+	return syncDir(dir)
 }
 
 // SecureDelete уничтожает файл: перезапись случайными байтами → fsync → truncate →
@@ -123,27 +124,49 @@ func SecureDelete(path string) error {
 		}
 		return err
 	}
-	if fi, err := f.Stat(); err == nil && fi.Size() > 0 {
+	var errs []error
+	if fi, statErr := f.Stat(); statErr != nil {
+		errs = append(errs, fmt.Errorf("secure delete stat: %w", statErr))
+	} else if fi.Size() > 0 {
 		buf := make([]byte, fi.Size())
-		if _, err := rand.Read(buf); err == nil {
-			f.WriteAt(buf, 0)
-			f.Sync()
+		if _, readErr := io.ReadFull(rand.Reader, buf); readErr != nil {
+			errs = append(errs, fmt.Errorf("secure delete random: %w", readErr))
+		} else if n, writeErr := f.WriteAt(buf, 0); writeErr != nil {
+			errs = append(errs, fmt.Errorf("secure delete overwrite: %w", writeErr))
+		} else if int64(n) != fi.Size() {
+			errs = append(errs, io.ErrShortWrite)
 		}
 		Zero(buf)
+		if syncErr := f.Sync(); syncErr != nil {
+			errs = append(errs, fmt.Errorf("secure delete overwrite sync: %w", syncErr))
+		}
 	}
-	f.Truncate(0)
-	f.Sync()
-	f.Close()
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		return err
+	if truncateErr := f.Truncate(0); truncateErr != nil {
+		errs = append(errs, fmt.Errorf("secure delete truncate: %w", truncateErr))
 	}
-	syncDir(filepath.Dir(path))
-	return nil
+	if syncErr := f.Sync(); syncErr != nil {
+		errs = append(errs, fmt.Errorf("secure delete truncate sync: %w", syncErr))
+	}
+	if closeErr := f.Close(); closeErr != nil {
+		errs = append(errs, fmt.Errorf("secure delete close: %w", closeErr))
+	}
+	if removeErr := os.Remove(path); removeErr != nil && !os.IsNotExist(removeErr) {
+		errs = append(errs, fmt.Errorf("secure delete unlink: %w", removeErr))
+	}
+	if syncErr := syncDir(filepath.Dir(path)); syncErr != nil {
+		errs = append(errs, fmt.Errorf("secure delete directory sync: %w", syncErr))
+	}
+	return errors.Join(errs...)
 }
 
-func syncDir(dir string) {
-	if d, err := os.Open(dir); err == nil {
-		d.Sync()
-		d.Close()
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
 	}
+	if err := d.Sync(); err != nil {
+		_ = d.Close()
+		return err
+	}
+	return d.Close()
 }

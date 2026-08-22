@@ -52,7 +52,8 @@ func (e *Engine) JoinRoom(accID, roomJID, nick string) error {
 	if nick == "" {
 		return errors.New("chat: не задан ник для комнаты")
 	}
-	if gc, ok := e.activeGroupChat(accID); ok {
+	if gc, done, ok := e.activeGroupChat(accID); ok {
+		defer done()
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		if err := gc.JoinRoom(ctx, roomJID, nick); err != nil {
@@ -65,12 +66,14 @@ func (e *Engine) JoinRoom(accID, roomJID, nick string) error {
 
 // LeaveRoom выходит из комнаты (живой выход — best-effort) и убирает её из persisted-списка.
 func (e *Engine) LeaveRoom(accID, roomJID string) error {
-	if gc, ok := e.activeGroupChat(accID); ok {
+	var leaveErr error
+	if gc, done, ok := e.activeGroupChat(accID); ok {
+		defer done()
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		_ = gc.LeaveRoom(ctx, roomJID)
+		leaveErr = gc.LeaveRoom(ctx, roomJID)
 	}
-	return e.store.RemoveRoom(accID, roomJID)
+	return errors.Join(leaveErr, e.store.RemoveRoom(accID, roomJID))
 }
 
 // SendRoom отправляет групповое сообщение в комнату. В историю не пишет (сохранит отражение).
@@ -89,7 +92,8 @@ func (e *Engine) SetRoomSubject(accID, roomJID, subject string) error {
 
 // RoomOccupants возвращает участников комнаты (пусто, если не подключено / без MUC).
 func (e *Engine) RoomOccupants(accID, roomJID string) []Occupant {
-	if gc, ok := e.activeGroupChat(accID); ok {
+	if gc, done, ok := e.activeGroupChat(accID); ok {
+		defer done()
 		return gc.Occupants(roomJID)
 	}
 	return nil
@@ -97,7 +101,8 @@ func (e *Engine) RoomOccupants(accID, roomJID string) []Occupant {
 
 // RoomSubject возвращает тему комнаты (пусто, если не подключено / без MUC).
 func (e *Engine) RoomSubject(accID, roomJID string) string {
-	if gc, ok := e.activeGroupChat(accID); ok {
+	if gc, done, ok := e.activeGroupChat(accID); ok {
+		defer done()
 		return gc.Subject(roomJID)
 	}
 	return ""
@@ -113,7 +118,7 @@ func (e *Engine) RoomConversations(accID string) []RoomConversation {
 
 // groupOp выполняет операцию MUC на активной учётке с таймаутом.
 func (e *Engine) groupOp(accID string, fn func(context.Context, GroupChat) error) error {
-	gc, ok := e.activeGroupChat(accID)
+	gc, done, ok := e.activeGroupChat(accID)
 	if !ok {
 		e.mu.Lock()
 		connected := e.state == Connected && e.accID == accID
@@ -123,6 +128,7 @@ func (e *Engine) groupOp(accID string, fn func(context.Context, GroupChat) error
 		}
 		return ErrGroupChatUnsupported
 	}
+	defer done()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	return fn(ctx, gc)
@@ -130,14 +136,20 @@ func (e *Engine) groupOp(accID string, fn func(context.Context, GroupChat) error
 
 // activeGroupChat возвращает активный транспорт как GroupChat, если учётка подключена и транспорт
 // поддерживает MUC.
-func (e *Engine) activeGroupChat(accID string) (GroupChat, bool) {
+func (e *Engine) activeGroupChat(accID string) (GroupChat, func(), bool) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	if e.state != Connected || e.accID != accID || e.tr == nil {
-		return nil, false
+		e.mu.Unlock()
+		return nil, nil, false
 	}
 	gc, ok := e.tr.(GroupChat)
-	return gc, ok
+	if !ok {
+		e.mu.Unlock()
+		return nil, nil, false
+	}
+	e.wg.Add(1)
+	e.mu.Unlock()
+	return gc, e.wg.Done, true
 }
 
 // localpart возвращает часть JID до '@' (для ника по умолчанию).

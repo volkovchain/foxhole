@@ -339,14 +339,10 @@ func (t *transport) onGroupMessage(m stanza.Message, r xmlstream.TokenReadEncode
 		return nil // не наша комната
 	}
 
-	select {
-	case t.ch <- chat.IncomingMessage{
+	return t.deliver(chat.IncomingMessage{
 		Peer: m.From.Bare().String(), Body: gm.Body, Nick: nick,
 		Room: true, Out: out, Time: time.Now(),
-	}:
-	default: // буфер полон — отбрасываем, чтобы не блокировать Serve
-	}
-	return nil
+	})
 }
 
 // onGroupSubject обрабатывает изменение темы комнаты (groupchat message с <subject>).

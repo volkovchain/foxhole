@@ -57,7 +57,8 @@
           <button type="submit">начать шифрование (OTR)</button>
         </form>
       </p>
-      <p class="muted small">Сообщения не отправляются открытым текстом: первое сообщение само инициирует OTR.</p>
+	  <p class="muted small">Сообщения не отправляются открытым текстом: первая попытка инициирует OTR;
+		после появления статуса «Зашифровано» повторите отправку.</p>
     {{end}}
     <p class="muted small">Наш отпечаток: <code>{{fpr .Security.OurFingerprint}}</code></p>
   </div>

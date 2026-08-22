@@ -343,13 +343,16 @@ func (s *Server) handleChatAddAccount(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		port, _ := strconv.Atoi(strings.TrimSpace(r.PostFormValue("port")))
-		_, _ = sess.Chat().AddAccount(chat.Account{
+		if _, err := sess.Chat().AddAccount(chat.Account{
 			JID:      jid,
 			Password: r.PostFormValue("password"),
 			Server:   strings.TrimSpace(r.PostFormValue("server")),
 			Port:     port,
 			UseTor:   r.PostFormValue("use_tor") == "1",
-		})
+		}); err != nil {
+			operationError(w)
+			return
+		}
 		redirect(w, r, "/settings")
 	})
 }
@@ -360,7 +363,10 @@ func (s *Server) handleChatDeleteAccount(w http.ResponseWriter, r *http.Request)
 		if accID, state, _ := s.engine.Status(); state == chat.Connected && accID == id {
 			s.engine.Disconnect()
 		}
-		_ = sess.Chat().DeleteAccount(id)
+		if err := sess.Chat().DeleteAccount(id); err != nil {
+			operationError(w)
+			return
+		}
 		redirect(w, r, "/settings")
 	})
 }
@@ -371,7 +377,10 @@ func (s *Server) handleChatConnect(w http.ResponseWriter, r *http.Request) {
 		redirect(w, r, "/")
 		return
 	}
-	_ = eng.Connect(r.PostFormValue("account")) // ошибка осядет в Status и покажется на /chat
+	if err := eng.Connect(r.PostFormValue("account")); err != nil {
+		operationError(w)
+		return
+	}
 	// После успешного подключения ведём сразу в чат — это точка перехода к переписке.
 	redirect(w, r, "/chat")
 }
@@ -487,6 +496,10 @@ func (s *Server) handleChatSend(w http.ResponseWriter, r *http.Request) {
 		s.respondChatSend(w, r, account, peer, false, sendErr)
 		return
 	}
+	if sendErr != nil {
+		operationError(w)
+		return
+	}
 	redirect(w, r, s.threadURL(account, peer))
 }
 
@@ -522,18 +535,22 @@ func (s *Server) handleChatRoomJoin(w http.ResponseWriter, r *http.Request) {
 	room := strings.TrimSpace(r.PostFormValue("room"))
 	nick := strings.TrimSpace(r.PostFormValue("nick"))
 	if eng := s.currentEngine(); eng != nil && room != "" {
-		if err := eng.JoinRoom(account, room, nick); err == nil {
-			redirect(w, r, s.roomURL(account, room))
+		if err := eng.JoinRoom(account, room, nick); err != nil {
+			operationError(w)
 			return
 		}
-		// ошибка захода (напр. занятый ник) — вернёмся на /chat, статус осядет там
+		redirect(w, r, s.roomURL(account, room))
+		return
 	}
 	redirect(w, r, "/chat")
 }
 
 func (s *Server) handleChatRoomLeave(w http.ResponseWriter, r *http.Request) {
 	if eng := s.currentEngine(); eng != nil {
-		_ = eng.LeaveRoom(r.PostFormValue("account"), r.PostFormValue("room"))
+		if err := eng.LeaveRoom(r.PostFormValue("account"), r.PostFormValue("room")); err != nil {
+			operationError(w)
+			return
+		}
 	}
 	redirect(w, r, "/chat")
 }
@@ -558,6 +575,10 @@ func (s *Server) handleChatRoomSend(w http.ResponseWriter, r *http.Request) {
 		s.respondChatSend(w, r, account, room, true, sendErr)
 		return
 	}
+	if sendErr != nil {
+		operationError(w)
+		return
+	}
 	redirect(w, r, s.roomURL(account, room))
 }
 
@@ -566,7 +587,10 @@ func (s *Server) handleChatRoomSubject(w http.ResponseWriter, r *http.Request) {
 	room := r.PostFormValue("room")
 	if eng := s.currentEngine(); eng != nil {
 		if subj := strings.TrimSpace(r.PostFormValue("subject")); subj != "" {
-			_ = eng.SetRoomSubject(account, room, subj)
+			if err := eng.SetRoomSubject(account, room, subj); err != nil {
+				operationError(w)
+				return
+			}
 		}
 	}
 	redirect(w, r, s.roomURL(account, room))

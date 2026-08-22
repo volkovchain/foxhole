@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"os"
 
 	"golang.org/x/crypto/argon2"
@@ -60,6 +61,8 @@ var (
 	ErrBadFormat = errors.New("keystore: bad format")
 	// ErrUnsupportedVersion — неизвестная версия формата.
 	ErrUnsupportedVersion = errors.New("keystore: unsupported version")
+	// ErrInvalidKDFParams — параметры Argon2id вне безопасных/поддерживаемых границ.
+	ErrInvalidKDFParams = errors.New("keystore: invalid KDF parameters")
 )
 
 func init() {
@@ -82,6 +85,28 @@ var DefaultKDFParams = KDFParams{
 	Memory:  256 * 1024, // 256 MiB
 	Threads: 4,
 	KeyLen:  dekLen,
+}
+
+const (
+	maxKeystoreKDFTime    = 16
+	maxKeystoreKDFMemory  = 256 * 1024 // KiB; заголовок не может вызвать неограниченную allocation
+	maxKeystoreKDFThreads = 32
+)
+
+func validateKDFParams(p KDFParams) error {
+	if p.Time < 1 || p.Time > maxKeystoreKDFTime {
+		return fmt.Errorf("%w: time=%d", ErrInvalidKDFParams, p.Time)
+	}
+	if p.Threads < 1 || p.Threads > maxKeystoreKDFThreads {
+		return fmt.Errorf("%w: threads=%d", ErrInvalidKDFParams, p.Threads)
+	}
+	if p.Memory < 8*uint32(p.Threads) || p.Memory > maxKeystoreKDFMemory {
+		return fmt.Errorf("%w: memory=%d", ErrInvalidKDFParams, p.Memory)
+	}
+	if p.KeyLen != dekLen {
+		return fmt.Errorf("%w: key length=%d", ErrInvalidKDFParams, p.KeyLen)
+	}
+	return nil
 }
 
 // Keystore — обёртка ключа данных, защищённая паролём входа и duress-паролем.
@@ -131,8 +156,8 @@ func CreateWithDEK(path string, loginPw, duressPw, dek []byte, p KDFParams) (*Ke
 	if subtle.ConstantTimeCompare(loginPw, duressPw) == 1 {
 		return nil, ErrSamePassword
 	}
-	if p.KeyLen != dekLen {
-		return nil, errors.New("keystore: KeyLen must be 32")
+	if err := validateKDFParams(p); err != nil {
+		return nil, err
 	}
 	if len(dek) != dekLen {
 		return nil, errors.New("keystore: invalid DEK length")
@@ -172,8 +197,8 @@ func CreateWithDecoy(path string, loginPw, duressPw []byte, p KDFParams) (*Keyst
 	if subtle.ConstantTimeCompare(loginPw, duressPw) == 1 {
 		return nil, nil, nil, ErrSamePassword
 	}
-	if p.KeyLen != dekLen {
-		return nil, nil, nil, errors.New("keystore: KeyLen must be 32")
+	if err := validateKDFParams(p); err != nil {
+		return nil, nil, nil, err
 	}
 
 	realDEK := make([]byte, dekLen)
@@ -255,6 +280,9 @@ func parseKeystore(path string, data []byte) (*Keystore, error) {
 	off++
 	p.KeyLen = binary.LittleEndian.Uint32(data[off:])
 	off += 4
+	if err := validateKDFParams(p); err != nil {
+		return nil, errors.Join(ErrBadFormat, err)
+	}
 	salt := make([]byte, saltLen)
 	copy(salt, data[off:off+saltLen])
 	off += saltLen

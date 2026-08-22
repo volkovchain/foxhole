@@ -37,7 +37,8 @@ type Roster interface {
 
 // Contacts возвращает контакты активной учётки (пусто, если не подключено / без roster).
 func (e *Engine) Contacts(accID string) []Contact {
-	if r, ok := e.activeRoster(accID); ok {
+	if r, done, ok := e.activeRoster(accID); ok {
+		defer done()
 		return r.Contacts()
 	}
 	return nil
@@ -45,7 +46,8 @@ func (e *Engine) Contacts(accID string) []Contact {
 
 // PendingRequests возвращает входящие запросы подписки активной учётки.
 func (e *Engine) PendingRequests(accID string) []string {
-	if r, ok := e.activeRoster(accID); ok {
+	if r, done, ok := e.activeRoster(accID); ok {
+		defer done()
 		return r.PendingRequests()
 	}
 	return nil
@@ -81,7 +83,7 @@ func (e *Engine) DenyContact(accID, jid string) error {
 
 // rosterOp выполняет операцию roster на активной учётке с таймаутом.
 func (e *Engine) rosterOp(accID string, fn func(context.Context, Roster) error) error {
-	r, ok := e.activeRoster(accID)
+	r, done, ok := e.activeRoster(accID)
 	if !ok {
 		e.mu.Lock()
 		connected := e.state == Connected && e.accID == accID
@@ -91,6 +93,7 @@ func (e *Engine) rosterOp(accID string, fn func(context.Context, Roster) error) 
 		}
 		return ErrRosterUnsupported
 	}
+	defer done()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	return fn(ctx, r)
@@ -98,12 +101,18 @@ func (e *Engine) rosterOp(accID string, fn func(context.Context, Roster) error) 
 
 // activeRoster возвращает активный транспорт как Roster, если учётка подключена и транспорт
 // поддерживает roster.
-func (e *Engine) activeRoster(accID string) (Roster, bool) {
+func (e *Engine) activeRoster(accID string) (Roster, func(), bool) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	if e.state != Connected || e.accID != accID || e.tr == nil {
-		return nil, false
+		e.mu.Unlock()
+		return nil, nil, false
 	}
 	r, ok := e.tr.(Roster)
-	return r, ok
+	if !ok {
+		e.mu.Unlock()
+		return nil, nil, false
+	}
+	e.wg.Add(1)
+	e.mu.Unlock()
+	return r, e.wg.Done, true
 }

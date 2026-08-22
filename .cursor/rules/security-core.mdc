@@ -1,0 +1,17 @@
+---
+description: Инварианты crypto, contour, vault и секретных файлов
+globs: "internal/crypto/**/*.go,internal/contour/**/*.go,internal/vault/**/*.go"
+alwaysApply: false
+---
+
+# Security core
+
+- До правки прочитай `docs/02-threat-model.md`, `docs/04-crypto-design.md` и соседние тесты.
+- Сохраняй неразличимость login/duress slots по размеру, формату и пути проверки.
+- Unlock проверяет оба AEAD slots до ветвления; duress немедленно уничтожает keystore и data files.
+- Никогда не воспроизводи duress вручную вне `t.TempDir()` или отдельного `/tmp`.
+- DEK держится в `memguard`; временные KEK/password buffers затираются на всех error paths.
+- Секретные файлы пишутся атомарно с `0600`; не заменяй это прямым `os.WriteFile`.
+- Изменение формата требует versioning/migration policy, corrupted-input tests, fuzz и обновления docs.
+- Криптопримитив проверяется KAT/test vectors и negative tests, не только round-trip.
+- Обязательны normal, wrong-password, false-duress и post-duress old-password тесты.

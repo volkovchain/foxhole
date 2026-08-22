@@ -6,6 +6,7 @@
   <strong>Duress-пароль</strong> при вводе необратимо уничтожает данные (crypto-erase) и подменяет
   контур пустым — на случай принуждения. Запомните оба: восстановления нет.</p>
   <form method="post" action="/setup" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
     <label>Пароль входа<input type="password" name="login" required autocomplete="off"></label>
     <label>Пароль входа (повтор)<input type="password" name="login_confirm" required autocomplete="off"></label>
     <hr>

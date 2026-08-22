@@ -24,3 +24,9 @@ coverage.*
 .vscode/
 *.swp
 .DS_Store
+
+# Проектные AI-правила являются частью документации и должны отслеживаться,
+# даже если ~/.gitignore_global игнорирует .cursor целиком.
+!.cursor/
+!.cursor/rules/
+!.cursor/rules/*.mdc

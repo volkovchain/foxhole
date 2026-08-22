@@ -2,6 +2,8 @@ package crypto
 
 import (
 	"bytes"
+	"encoding/binary"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,6 +15,38 @@ var testParams = KDFParams{Time: 1, Memory: 8 * 1024, Threads: 1, KeyLen: dekLen
 func tmpKS(t *testing.T) string {
 	t.Helper()
 	return filepath.Join(t.TempDir(), "keystore.bin")
+}
+
+func TestInvalidKDFParamsRejectedBeforeUnlock(t *testing.T) {
+	path := tmpKS(t)
+	if _, _, err := Create(path, []byte("login"), []byte("duress"), testParams); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name   string
+		mutate func([]byte)
+	}{
+		{"zero time", func(b []byte) { binary.LittleEndian.PutUint32(b[9:13], 0) }},
+		{"huge time", func(b []byte) { binary.LittleEndian.PutUint32(b[9:13], maxKeystoreKDFTime+1) }},
+		{"huge memory", func(b []byte) { binary.LittleEndian.PutUint32(b[13:17], maxKeystoreKDFMemory+1) }},
+		{"zero threads", func(b []byte) { b[17] = 0 }},
+		{"bad key length", func(b []byte) { binary.LittleEndian.PutUint32(b[18:22], 64) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bad := append([]byte(nil), data...)
+			tt.mutate(bad)
+			_, err := parseKeystore(path, bad)
+			if !errors.Is(err, ErrBadFormat) || !errors.Is(err, ErrInvalidKDFParams) {
+				t.Fatalf("err = %v, want ErrBadFormat + ErrInvalidKDFParams", err)
+			}
+		})
+	}
 }
 
 func TestCreateUnlockNormal(t *testing.T) {

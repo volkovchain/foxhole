@@ -21,17 +21,21 @@ import (
 
 func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 	if !s.contour.Exists() {
-		s.html(w, "setup", viewData{})
+		s.html(w, "setup", viewData{CSRF: s.preAuthCSRF()})
 		return
 	}
 	if s.sessionValid(r) {
 		redirect(w, r, "/vault")
 		return
 	}
-	s.html(w, "login", viewData{})
+	s.html(w, "login", viewData{CSRF: s.preAuthCSRF()})
 }
 
 func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
+	if !s.checkPreAuthCSRF(r) {
+		http.Error(w, "недействительный CSRF-токен", http.StatusForbidden)
+		return
+	}
 	if s.contour.Exists() {
 		redirect(w, r, "/")
 		return
@@ -44,21 +48,34 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 
 	switch {
 	case len(login) == 0 || len(duress) == 0:
-		s.html(w, "setup", viewData{Error: "пароли не должны быть пустыми"})
+		s.html(w, "setup", viewData{CSRF: s.preAuthCSRF(), Error: "пароли не должны быть пустыми"})
 	case !bytesEqual(login, login2) || !bytesEqual(duress, duress2):
-		s.html(w, "setup", viewData{Error: "пароли не совпадают"})
+		s.html(w, "setup", viewData{CSRF: s.preAuthCSRF(), Error: "пароли не совпадают"})
 	case bytesEqual(login, duress):
-		s.html(w, "setup", viewData{Error: "пароль входа и duress-пароль должны различаться"})
+		s.html(w, "setup", viewData{CSRF: s.preAuthCSRF(), Error: "пароль входа и duress-пароль должны различаться"})
 	default:
 		if err := s.contour.Init(login, duress); err != nil {
-			s.html(w, "setup", viewData{Error: err.Error()})
+			s.html(w, "setup", viewData{CSRF: s.preAuthCSRF(), Error: err.Error()})
 			return
 		}
+		s.mu.Lock()
+		s.rotatePreAuthCSRFLocked()
+		s.mu.Unlock()
 		redirect(w, r, "/")
 	}
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	// Проверка backoff и сам Argon2id образуют одну сериализованную операцию. Иначе несколько
+	// одновременных запросов проходят lockUntil до того, как первый увеличит failCount, и каждый
+	// выделяет production Memory cost Argon2id.
+	s.loginMu.Lock()
+	defer s.loginMu.Unlock()
+	if !s.checkPreAuthCSRF(r) {
+		http.Error(w, "недействительный CSRF-токен", http.StatusForbidden)
+		return
+	}
+
 	if !s.contour.Exists() {
 		redirect(w, r, "/")
 		return
@@ -68,7 +85,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if now := s.now(); now.Before(s.lockUntil) {
 		wait := int(s.lockUntil.Sub(now).Seconds()) + 1
 		s.mu.Unlock()
-		s.html(w, "login", viewData{Error: fmt.Sprintf("слишком много попыток, подождите ~%d с", wait)})
+		s.html(w, "login", viewData{CSRF: s.preAuthCSRF(), Error: fmt.Sprintf("слишком много попыток, подождите ~%d с", wait)})
 		return
 	}
 	s.mu.Unlock()
@@ -77,7 +94,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	sess, outcome, err := s.contour.Unlock(pw)
 	crypto.Zero(pw)
 	if err != nil {
-		s.html(w, "login", viewData{Error: "не удалось открыть контур"})
+		s.html(w, "login", viewData{CSRF: s.preAuthCSRF(), Error: "не удалось открыть контур"})
 		return
 	}
 	if outcome == contour.Wrong {
@@ -85,13 +102,14 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.failCount++
 		s.lockUntil = s.now().Add(s.backoffLocked())
 		s.mu.Unlock()
-		s.html(w, "login", viewData{Error: "неверный пароль"})
+		s.html(w, "login", viewData{CSRF: s.preAuthCSRF(), Error: "неверный пароль"})
 		return
 	}
 
 	// Normal или Duress: устанавливаем сессию. Подменная (duress) ведёт себя как обычная.
 	s.mu.Lock()
 	s.establishLocked(sess)
+	s.rotatePreAuthCSRFLocked()
 	token := s.token
 	s.mu.Unlock()
 	setSessionCookie(w, token)
@@ -262,7 +280,10 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	s.withSession(w, r, func(sess *contour.Session, _ string) {
-		_ = sess.Vault().Delete(id)
+		if err := sess.Vault().Delete(id); err != nil {
+			operationError(w)
+			return
+		}
 		redirect(w, r, "/vault")
 	})
 }
@@ -272,7 +293,10 @@ func (s *Server) handleRotate(w http.ResponseWriter, r *http.Request) {
 	s.withSession(w, r, func(sess *contour.Session, _ string) {
 		sec := r.PostFormValue("secret")
 		if strings.TrimSpace(sec) != "" {
-			_ = sess.Vault().Rotate(id, sec, s.now())
+			if err := sess.Vault().Rotate(id, sec, s.now()); err != nil {
+				operationError(w)
+				return
+			}
 		}
 		redirect(w, r, "/vault/"+id)
 	})
