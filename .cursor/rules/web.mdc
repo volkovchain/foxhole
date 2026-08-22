@@ -1,0 +1,17 @@
+---
+description: Правила server-rendered web UI и управления сессией
+globs: "internal/web/**/*"
+alwaysApply: false
+---
+
+# Web UI
+
+- UI остаётся без JavaScript; не ослабляй CSP `default-src 'none'`.
+- State-changing операции — только POST под `requireAuth` и с CSRF token.
+- Сохраняй `no-store`, safe cookie attributes, idle-lock и constant-time token comparison.
+- Не рендери и не логируй секреты вне явно запрошенного authenticated view.
+- Не держи `Server.mu` во время сетевого round-trip.
+- Lock сначала вызывает `Engine.Disconnect()` и ждёт горутины, затем уничтожает session DEK.
+- Новая route требует method-aware registration, handler test через полный `Handler()` и template state.
+- Тестируй auth redirect, invalid CSRF, security headers, idle expiry и негативную валидацию.
+- Шаблоны и CSS в `internal/web` — исходники embedded UI, не generated artifacts.

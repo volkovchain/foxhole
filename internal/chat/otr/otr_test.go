@@ -217,16 +217,50 @@ func TestEndToEnd(t *testing.T) {
 	}
 }
 
-// TestAutoStartOnSend — без явного StartSecure первое же сообщение инициирует AKE
-// (requireEncryption ставит его в очередь и дошифровывает после установления сессии).
+func TestConnectContextOnlyBoundsHandshake(t *testing.T) {
+	aPipe, bPipe := pipePair("alice@example.com", "bob@example.com")
+	ks := newMemKeyStore()
+	aTr, err := Factory(constFactory(aPipe), ks)(chat.Account{ID: "a", JID: "alice@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bTr, err := Factory(constFactory(bPipe), ks)(chat.Account{ID: "b", JID: "bob@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer aTr.Close()
+	defer bTr.Close()
+
+	connectCtx, cancelConnect := context.WithCancel(context.Background())
+	if _, err := aTr.Connect(connectCtx); err != nil {
+		t.Fatal(err)
+	}
+	cancelConnect() // успешный Connect передал ownership соединения транспорту
+	if _, err := bTr.Connect(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := aTr.(chat.Securable).StartSecure(context.Background(), "bob@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	waitEncrypted(t, aTr.(chat.Securable), "bob@example.com")
+	waitEncrypted(t, bTr.(chat.Securable), "alice@example.com")
+}
+
+// TestAutoStartOnSend — без явного StartSecure первая попытка инициирует AKE, но не ставит
+// пользовательское тело в скрытую очередь. После AKE отправку нужно явно повторить.
 func TestAutoStartOnSend(t *testing.T) {
 	aTr, bTr, _, bCh, aRec, _ := setupPair(t)
 	defer aTr.Close()
 	defer bTr.Close()
 	ctx := context.Background()
 
+	if err := aTr.Send(ctx, "bob@example.com", "авто-секрет"); !errors.Is(err, chat.ErrSecureSessionPending) {
+		t.Fatalf("первая Send: %v, ожидался ErrSecureSessionPending", err)
+	}
+	waitEncrypted(t, aTr.(chat.Securable), "bob@example.com")
+	waitEncrypted(t, bTr.(chat.Securable), "alice@example.com")
 	if err := aTr.Send(ctx, "bob@example.com", "авто-секрет"); err != nil {
-		t.Fatalf("Send: %v", err)
+		t.Fatalf("повторная Send: %v", err)
 	}
 	got := recvT(t, bCh, 10*time.Second)
 	if got.Body != "авто-секрет" {

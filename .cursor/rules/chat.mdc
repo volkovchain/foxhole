@@ -1,0 +1,18 @@
+---
+description: Правила chat engine, OTR и XMPP transport
+globs: "internal/chat/**/*.go"
+alwaysApply: false
+---
+
+# Chat и XMPP
+
+- `chat.Engine` зависит от малых capability interfaces; протокольные детали остаются в `xmpp`/`otr`.
+- Любая горутина, читающая Store/DEK, входит в `Engine.wg` и завершается до `Disconnect()`.
+- Не держи engine mutex во время network I/O; context cancellation и channel close должны сходиться.
+- Реальный XMPP требует STARTTLS, проверку имени/CA и Tor SOCKS5; plaintext fallback запрещён.
+- OTR для 1:1 работает fail-closed: до secure session пользовательский plaintext не уходит.
+- OTR wrapper должен продолжать делегировать Roster, GroupChat и SelfNotifier capabilities.
+- MUC сейчас не E2E; не скрывай это в UI и не называй encrypted без доказанного OMEMO interop.
+- Persisted keys, account credentials, history и room state остаются под DEK и duress erase.
+- Для XMPP/OTR/roster/MUC нужны unit tests и `integration` tests против живого ejabberd.
+- Непроверенный Tor/onion или protocol leg остаётся opt-in/EXPERIMENTAL и документируется точно.

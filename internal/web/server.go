@@ -56,6 +56,7 @@ type Server struct {
 	rotationRepeat time.Duration
 	rotationNotify bool
 
+	loginMu   sync.Mutex // сериализует Argon2id/backoff: одновременно выполняется только один login
 	mu        sync.Mutex
 	sess      *contour.Session
 	engine    *chat.Engine
@@ -64,6 +65,7 @@ type Server struct {
 	lastSeen  time.Time
 	failCount int
 	lockUntil time.Time
+	preAuth   string               // synchronizer token для /setup и /login до появления сессии
 	reminded  map[string]time.Time // ID записи сейфа → время последнего напоминания о ротации
 }
 
@@ -99,6 +101,7 @@ func NewServer(cfg Config) *Server {
 		rotationLead:   lead,
 		rotationRepeat: repeat,
 		rotationNotify: cfg.RotationNotifyXMPP,
+		preAuth:        randToken(),
 		reminded:       map[string]time.Time{},
 	}
 }
@@ -207,7 +210,10 @@ func (s *Server) CheckRotations() {
 	body := reminder.Format(fresh)
 	// Локально — всегда: напоминание появляется как входящее в треде «с собой» (под DEK,
 	// видно в web-UI, попадает под duress crypto-erase вместе со всем chat.dat).
-	_, _ = s.sess.Chat().AppendIncoming(accID, acc.JID, body, now)
+	if _, err := s.sess.Chat().AppendIncoming(accID, acc.JID, body, now); err != nil {
+		s.mu.Unlock()
+		return
+	}
 	for _, it := range fresh {
 		s.reminded[it.ID] = now
 	}
@@ -279,6 +285,24 @@ func (s *Server) checkCSRF(r *http.Request) bool {
 	s.mu.Unlock()
 	got := r.PostFormValue("csrf")
 	return want != "" && subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
+}
+
+func (s *Server) checkPreAuthCSRF(r *http.Request) bool {
+	s.mu.Lock()
+	want := s.preAuth
+	s.mu.Unlock()
+	got := r.PostFormValue("csrf")
+	return want != "" && subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
+}
+
+func (s *Server) preAuthCSRF() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.preAuth
+}
+
+func (s *Server) rotatePreAuthCSRFLocked() {
+	s.preAuth = randToken()
 }
 
 // --- управление сессией (требует удержания s.mu, кроме отмеченных) ---
@@ -362,6 +386,10 @@ func (s *Server) handleStyle(w http.ResponseWriter, _ *http.Request) {
 
 func redirect(w http.ResponseWriter, r *http.Request, to string) {
 	http.Redirect(w, r, to, http.StatusSeeOther)
+}
+
+func operationError(w http.ResponseWriter) {
+	http.Error(w, "операция не выполнена; данные не были сохранены", http.StatusInternalServerError)
 }
 
 func randToken() string {

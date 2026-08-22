@@ -1,6 +1,8 @@
 package contour
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"foxhole/internal/crypto"
@@ -29,6 +31,26 @@ func TestExistsAndInit(t *testing.T) {
 	}
 	if err := c.Init([]byte("a"), []byte("b")); err != ErrAlreadyInitialized {
 		t.Fatalf("повторный Init: err = %v", err)
+	}
+}
+
+func TestInitFailureDoesNotPublishKeystore(t *testing.T) {
+	c := newContour(t)
+	// Каталог на месте chat.dat заставляет публикацию второго data-файла упасть.
+	if err := os.Mkdir(filepath.Join(c.Dir, "chat.dat"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Init([]byte("login"), []byte("duress")); err == nil {
+		t.Fatal("Init должен упасть при невозможности опубликовать chat.dat")
+	}
+	if c.Exists() {
+		t.Fatal("неполный Init не должен публиковать keystore commit marker")
+	}
+	if err := os.Remove(filepath.Join(c.Dir, "chat.dat")); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Init([]byte("login"), []byte("duress")); err != nil {
+		t.Fatalf("повторный Init после устранения причины: %v", err)
 	}
 }
 

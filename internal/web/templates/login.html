@@ -3,6 +3,7 @@
 <section class="card narrow">
   <h1>Вход в контур</h1>
   <form method="post" action="/login" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
     <label>Пароль
       <input type="password" name="password" autofocus autocomplete="off" required>
     </label>

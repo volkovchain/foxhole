@@ -206,6 +206,37 @@ func TestDelete(t *testing.T) {
 	}
 }
 
+func TestFailedSaveDoesNotMutateInMemoryOrDisk(t *testing.T) {
+	path := tmpVault(t)
+	dek := newDEK(t)
+	v, err := Create(path, dek)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := v.Add(Record{Title: "Stable", Secret: "old"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	v.path = filepath.Join(t.TempDir(), "missing", "vault.dat")
+	if err := v.Rotate(original.ID, "new", time.Now()); err == nil {
+		t.Fatal("Rotate при недоступном пути должен вернуть ошибку")
+	}
+	got, _, ok := v.Find(original.ID)
+	if !ok || got.Secret != "old" || len(got.History) != 0 {
+		t.Fatalf("память изменилась после failed save: %+v", got)
+	}
+
+	persisted, err := Open(path, dek)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk, _, ok := persisted.Find(original.ID)
+	if !ok || disk.Secret != "old" {
+		t.Fatalf("диск изменился после failed save: %+v", disk)
+	}
+}
+
 func titles(rs []Record) []string {
 	out := make([]string, len(rs))
 	for i, r := range rs {

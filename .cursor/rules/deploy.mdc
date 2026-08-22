@@ -1,0 +1,17 @@
+---
+description: Безопасное изменение Tor/Ansible deployment и hardening
+globs: "deploy/**/*"
+alwaysApply: false
+---
+
+# Deployment
+
+- Прочитай `deploy/README.md`, `deploy/ansible/README.md` и threat model до правки.
+- Сохраняй loopback-only foxholed, Tor v3 hidden service + client-auth и default-deny firewall.
+- Порядок ролей в `site.yml` обеспечивает anti-lockout; firewall остаётся последним.
+- Не включай clearnet SSH lockdown до подтверждённого SSH через отдельный onion.
+- Не ослабляй LUKS, swap/hibernate/core-dump, systemd sandbox или AppArmor без явного обоснования.
+- Onion private keys и client-auth private material не выводятся и не коммитятся.
+- Не запускай playbook против хоста, import secrets или deploy без явной просьбы владельца.
+- Для статической проверки из `deploy/ansible`: `ansible-lint` и `ansible-playbook --syntax-check`.
+- Изменение роли должно быть идемпотентным, иметь безопасный default и обновлять self-check/docs.

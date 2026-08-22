@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"os"
 
 	"golang.org/x/crypto/argon2"
@@ -49,6 +50,8 @@ var (
 	ErrBadFormat = errors.New("keystore: bad format")
 	// ErrUnsupportedVersion — неизвестная версия формата.
 	ErrUnsupportedVersion = errors.New("keystore: unsupported version")
+	// ErrInvalidKDFParams — параметры Argon2id вне безопасных/поддерживаемых границ.
+	ErrInvalidKDFParams = errors.New("keystore: invalid KDF parameters")
 )
 
 func init() {
@@ -71,6 +74,28 @@ var DefaultKDFParams = KDFParams{
 	Memory:  256 * 1024, // 256 MiB
 	Threads: 4,
 	KeyLen:  dekLen,
+}
+
+const (
+	maxKDFTime    = 16
+	maxKDFMemory  = 256 * 1024 // 256 MiB, KiB units; заголовок не может раздуть allocation
+	maxKDFThreads = 32
+)
+
+func validateKDFParams(p KDFParams) error {
+	if p.Time < 1 || p.Time > maxKDFTime {
+		return fmt.Errorf("%w: time=%d", ErrInvalidKDFParams, p.Time)
+	}
+	if p.Threads < 1 || p.Threads > maxKDFThreads {
+		return fmt.Errorf("%w: threads=%d", ErrInvalidKDFParams, p.Threads)
+	}
+	if p.Memory < 8*uint32(p.Threads) || p.Memory > maxKDFMemory {
+		return fmt.Errorf("%w: memory=%d", ErrInvalidKDFParams, p.Memory)
+	}
+	if p.KeyLen != dekLen {
+		return fmt.Errorf("%w: key length=%d", ErrInvalidKDFParams, p.KeyLen)
+	}
+	return nil
 }
 
 // Keystore — обёртка ключа данных, защищённая паролем входа и duress-паролем.
@@ -102,8 +127,8 @@ func Create(path string, loginPw, duressPw []byte, p KDFParams) (*Keystore, []by
 	if subtle.ConstantTimeCompare(loginPw, duressPw) == 1 {
 		return nil, nil, ErrSamePassword
 	}
-	if p.KeyLen != dekLen {
-		return nil, nil, errors.New("keystore: KeyLen must be 32")
+	if err := validateKDFParams(p); err != nil {
+		return nil, nil, err
 	}
 
 	salt := make([]byte, saltLen)
@@ -173,6 +198,9 @@ func parseKeystore(path string, data []byte) (*Keystore, error) {
 	off++
 	p.KeyLen = binary.LittleEndian.Uint32(data[off:])
 	off += 4
+	if err := validateKDFParams(p); err != nil {
+		return nil, errors.Join(ErrBadFormat, err)
+	}
 	salt := make([]byte, saltLen)
 	copy(salt, data[off:off+saltLen])
 	off += saltLen

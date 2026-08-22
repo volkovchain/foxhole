@@ -123,7 +123,11 @@ func Open(path string, dek []byte) (*Vault, error) {
 
 // Save сериализует и атомарно записывает зашифрованный vault.
 func (v *Vault) Save() error {
-	plain, err := json.Marshal(fileModel{Records: v.Records})
+	return v.saveRecords(v.Records)
+}
+
+func (v *Vault) saveRecords(records []Record) error {
+	plain, err := json.Marshal(fileModel{Records: records})
 	if err != nil {
 		return err
 	}
@@ -150,10 +154,11 @@ func (v *Vault) Add(r Record) (Record, error) {
 	}
 	r.CreatedAt = now
 	r.UpdatedAt = now
-	v.Records = append(v.Records, r)
-	if err := v.Save(); err != nil {
+	next := append(cloneRecords(v.Records), cloneRecord(r))
+	if err := v.saveRecords(next); err != nil {
 		return Record{}, err
 	}
+	v.Records = next
 	return r, nil
 }
 
@@ -260,8 +265,13 @@ func (v *Vault) Update(r Record) error {
 		if v.Records[i].ID == r.ID {
 			r.CreatedAt = v.Records[i].CreatedAt
 			r.UpdatedAt = time.Now().UTC()
-			v.Records[i] = r
-			return v.Save()
+			next := cloneRecords(v.Records)
+			next[i] = cloneRecord(r)
+			if err := v.saveRecords(next); err != nil {
+				return err
+			}
+			v.Records = next
+			return nil
 		}
 	}
 	return ErrNotFound
@@ -273,8 +283,13 @@ func (v *Vault) Delete(idOrTitle string) error {
 	if !ok {
 		return ErrNotFound
 	}
-	v.Records = append(v.Records[:idx], v.Records[idx+1:]...)
-	return v.Save()
+	next := cloneRecords(v.Records)
+	next = append(next[:idx], next[idx+1:]...)
+	if err := v.saveRecords(next); err != nil {
+		return err
+	}
+	v.Records = next
+	return nil
 }
 
 // Rotate заменяет секрет записи новым значением, архивируя предыдущее в History и
@@ -284,16 +299,35 @@ func (v *Vault) Rotate(idOrTitle, newSecret string, now time.Time) error {
 	if !ok {
 		return ErrNotFound
 	}
+	next := cloneRecords(v.Records)
 	if rec.Secret != "" {
-		v.Records[idx].History = append(v.Records[idx].History, SecretVersion{
+		next[idx].History = append(next[idx].History, SecretVersion{
 			Secret:     rec.Secret,
 			ReplacedAt: now.UTC(),
 		})
 	}
-	v.Records[idx].Secret = newSecret
-	v.Records[idx].LastRotatedAt = now.UTC()
-	v.Records[idx].UpdatedAt = now.UTC()
-	return v.Save()
+	next[idx].Secret = newSecret
+	next[idx].LastRotatedAt = now.UTC()
+	next[idx].UpdatedAt = now.UTC()
+	if err := v.saveRecords(next); err != nil {
+		return err
+	}
+	v.Records = next
+	return nil
+}
+
+func cloneRecords(in []Record) []Record {
+	out := make([]Record, len(in))
+	for i := range in {
+		out[i] = cloneRecord(in[i])
+	}
+	return out
+}
+
+func cloneRecord(in Record) Record {
+	in.Tags = append([]string(nil), in.Tags...)
+	in.History = append([]SecretVersion(nil), in.History...)
+	return in
 }
 
 // DueForRotation возвращает записи, у которых ротация просрочена на момент now,

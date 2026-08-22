@@ -2,6 +2,8 @@ package crypto
 
 import (
 	"bytes"
+	"encoding/binary"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -191,5 +193,36 @@ func TestBadFormat(t *testing.T) {
 	}
 	if _, err := Load(path); err != ErrBadFormat {
 		t.Fatalf("err = %v, want ErrBadFormat", err)
+	}
+}
+
+func TestInvalidKDFParamsRejectedBeforeUnlock(t *testing.T) {
+	path := tmpKS(t)
+	if _, _, err := Create(path, []byte("login"), []byte("duress"), testParams); err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := map[string]func([]byte){
+		"zero time":        func(b []byte) { binary.LittleEndian.PutUint32(b[9:13], 0) },
+		"huge time":        func(b []byte) { binary.LittleEndian.PutUint32(b[9:13], maxKDFTime+1) },
+		"huge memory":      func(b []byte) { binary.LittleEndian.PutUint32(b[13:17], maxKDFMemory+1) },
+		"zero threads":     func(b []byte) { b[17] = 0 },
+		"wrong key length": func(b []byte) { binary.LittleEndian.PutUint32(b[18:22], 64) },
+	}
+	for name, mutate := range tests {
+		t.Run(name, func(t *testing.T) {
+			bad := append([]byte(nil), original...)
+			mutate(bad)
+			if err := os.WriteFile(path, bad, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Load(path); !errors.Is(err, ErrInvalidKDFParams) {
+				t.Fatalf("Load err = %v, want ErrInvalidKDFParams", err)
+			}
+		})
 	}
 }

@@ -146,7 +146,11 @@ func (s *Store) Save() error {
 }
 
 func (s *Store) saveLocked() error {
-	plain, err := json.Marshal(fileModel{Accounts: s.accounts, Messages: s.messages, Rooms: s.rooms, Reads: s.reads, OTRKeys: s.otrKeys})
+	return s.saveModelLocked(s.modelLocked())
+}
+
+func (s *Store) saveModelLocked(fm fileModel) error {
+	plain, err := json.Marshal(fm)
 	if err != nil {
 		return err
 	}
@@ -156,6 +160,35 @@ func (s *Store) saveLocked() error {
 		return err
 	}
 	return crypto.WriteFileAtomic(s.path, blob, 0o600)
+}
+
+func (s *Store) modelLocked() fileModel {
+	fm := fileModel{
+		Accounts: append([]Account(nil), s.accounts...),
+		Messages: append([]Message(nil), s.messages...),
+		Rooms:    append([]Room(nil), s.rooms...),
+		Reads:    make(map[string]time.Time, len(s.reads)),
+		OTRKeys:  make(map[string][]byte, len(s.otrKeys)),
+	}
+	for k, v := range s.reads {
+		fm.Reads[k] = v
+	}
+	for k, v := range s.otrKeys {
+		fm.OTRKeys[k] = append([]byte(nil), v...)
+	}
+	return fm
+}
+
+func (s *Store) commitLocked(fm fileModel) error {
+	if err := s.saveModelLocked(fm); err != nil {
+		return err
+	}
+	s.accounts = fm.Accounts
+	s.messages = fm.Messages
+	s.rooms = fm.Rooms
+	s.reads = fm.Reads
+	s.otrKeys = fm.OTRKeys
+	return nil
 }
 
 // --- учётки ---
@@ -170,8 +203,9 @@ func (s *Store) AddAccount(a Account) (Account, error) {
 	if a.Port == 0 {
 		a.Port = 5222
 	}
-	s.accounts = append(s.accounts, a)
-	if err := s.saveLocked(); err != nil {
+	fm := s.modelLocked()
+	fm.Accounts = append(fm.Accounts, a)
+	if err := s.commitLocked(fm); err != nil {
 		return Account{}, err
 	}
 	return a, nil
@@ -212,23 +246,24 @@ func (s *Store) DeleteAccount(id string) error {
 	if idx < 0 {
 		return ErrNotFound
 	}
-	s.accounts = append(s.accounts[:idx], s.accounts[idx+1:]...)
-	kept := s.messages[:0]
-	for _, m := range s.messages {
+	fm := s.modelLocked()
+	fm.Accounts = append(fm.Accounts[:idx], fm.Accounts[idx+1:]...)
+	kept := fm.Messages[:0]
+	for _, m := range fm.Messages {
 		if m.Account != id {
 			kept = append(kept, m)
 		}
 	}
-	s.messages = kept
-	keptRooms := s.rooms[:0]
-	for _, rm := range s.rooms {
+	fm.Messages = kept
+	keptRooms := fm.Rooms[:0]
+	for _, rm := range fm.Rooms {
 		if rm.Account != id {
 			keptRooms = append(keptRooms, rm)
 		}
 	}
-	s.rooms = keptRooms
-	delete(s.otrKeys, id)
-	return s.saveLocked()
+	fm.Rooms = keptRooms
+	delete(fm.OTRKeys, id)
+	return s.commitLocked(fm)
 }
 
 // OTRKey возвращает сериализованный долговременный OTR-ключ учётки (если есть).
@@ -244,11 +279,9 @@ func (s *Store) OTRKey(accID string) ([]byte, bool) {
 func (s *Store) SetOTRKey(accID string, raw []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.otrKeys == nil {
-		s.otrKeys = map[string][]byte{}
-	}
-	s.otrKeys[accID] = raw
-	return s.saveLocked()
+	fm := s.modelLocked()
+	fm.OTRKeys[accID] = append([]byte(nil), raw...)
+	return s.commitLocked(fm)
 }
 
 // --- сообщения ---
@@ -274,8 +307,9 @@ func (s *Store) append(m Message) (Message, error) {
 	} else {
 		m.Time = m.Time.UTC()
 	}
-	s.messages = append(s.messages, m)
-	if err := s.saveLocked(); err != nil {
+	fm := s.modelLocked()
+	fm.Messages = append(fm.Messages, m)
+	if err := s.commitLocked(fm); err != nil {
 		return Message{}, err
 	}
 	return m, nil
@@ -335,8 +369,9 @@ func (s *Store) Conversations(account string) []Conversation {
 func (s *Store) MarkRead(account, peer string, t time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.reads[key(account, peer)] = t.UTC()
-	return s.saveLocked()
+	fm := s.modelLocked()
+	fm.Reads[key(account, peer)] = t.UTC()
+	return s.commitLocked(fm)
 }
 
 // --- групповые чаты (MUC) ---
@@ -347,14 +382,16 @@ func (s *Store) AddRoom(account, jidStr, nick string) (Room, error) {
 	defer s.mu.Unlock()
 	for i := range s.rooms {
 		if s.rooms[i].Account == account && strings.EqualFold(s.rooms[i].JID, jidStr) {
-			s.rooms[i].Nick = nick
-			r := s.rooms[i]
-			return r, s.saveLocked()
+			fm := s.modelLocked()
+			fm.Rooms[i].Nick = nick
+			r := fm.Rooms[i]
+			return r, s.commitLocked(fm)
 		}
 	}
 	r := Room{Account: account, JID: jidStr, Nick: nick}
-	s.rooms = append(s.rooms, r)
-	if err := s.saveLocked(); err != nil {
+	fm := s.modelLocked()
+	fm.Rooms = append(fm.Rooms, r)
+	if err := s.commitLocked(fm); err != nil {
 		return Room{}, err
 	}
 	return r, nil
@@ -365,14 +402,15 @@ func (s *Store) AddRoom(account, jidStr, nick string) (Room, error) {
 func (s *Store) RemoveRoom(account, jidStr string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	kept := s.rooms[:0]
-	for _, rm := range s.rooms {
+	fm := s.modelLocked()
+	kept := fm.Rooms[:0]
+	for _, rm := range fm.Rooms {
 		if !(rm.Account == account && strings.EqualFold(rm.JID, jidStr)) {
 			kept = append(kept, rm)
 		}
 	}
-	s.rooms = kept
-	return s.saveLocked()
+	fm.Rooms = kept
+	return s.commitLocked(fm)
 }
 
 // Rooms возвращает копию списка комнат учётки.

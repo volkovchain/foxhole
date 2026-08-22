@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -70,6 +71,36 @@ func TestMessagePersistRoundTrip(t *testing.T) {
 	}
 	if th := s2.Thread(a.ID, "bob@x"); len(th) != 2 {
 		t.Fatalf("после Open сообщений = %d", len(th))
+	}
+}
+
+func TestFailedSaveDoesNotMutateInMemoryOrDisk(t *testing.T) {
+	s, path, dek := tmpStore(t)
+	a, err := s.AddAccount(Account{JID: "stable@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s.path = filepath.Join(t.TempDir(), "missing", "chat.dat")
+	if _, err := s.AppendIncoming(a.ID, "peer@example.com", "lost", time.Now()); err == nil {
+		t.Fatal("AppendIncoming при недоступном пути должен вернуть ошибку")
+	}
+	if got := s.Thread(a.ID, "peer@example.com"); len(got) != 0 {
+		t.Fatalf("память изменилась после failed save: %+v", got)
+	}
+	if err := s.DeleteAccount(a.ID); err == nil {
+		t.Fatal("DeleteAccount при недоступном пути должен вернуть ошибку")
+	}
+	if _, ok := s.FindAccount(a.ID); !ok {
+		t.Fatal("учётка исчезла из памяти после failed save")
+	}
+
+	persisted, err := Open(path, dek)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := persisted.FindAccount(a.ID); !ok {
+		t.Fatal("учётка исчезла с диска после failed save")
 	}
 }
 
@@ -213,6 +244,72 @@ func TestEngineNotifySelfUnsupported(t *testing.T) {
 	defer e.Disconnect()
 	if err := e.NotifySelf(a.ID, "x"); err != ErrSelfNotifyUnsupported {
 		t.Fatalf("ожидалось ErrSelfNotifyUnsupported, получено %v", err)
+	}
+}
+
+type blockingConnectTransport struct {
+	started chan struct{}
+	closed  chan struct{}
+	once    sync.Once
+}
+
+func (b *blockingConnectTransport) Connect(ctx context.Context) (<-chan IncomingMessage, error) {
+	close(b.started)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (*blockingConnectTransport) Send(context.Context, string, string) error {
+	return nil
+}
+
+func (b *blockingConnectTransport) Close() error {
+	b.once.Do(func() { close(b.closed) })
+	return nil
+}
+
+func TestDisconnectCancelsInFlightConnect(t *testing.T) {
+	st, _, _ := tmpStore(t)
+	a, err := st.AddAccount(Account{JID: "me@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := &blockingConnectTransport{started: make(chan struct{}), closed: make(chan struct{})}
+	e := NewEngine(st, func(Account) (Transport, error) { return tr, nil })
+
+	connectDone := make(chan error, 1)
+	go func() { connectDone <- e.Connect(a.ID) }()
+	select {
+	case <-tr.started:
+	case <-time.After(time.Second):
+		t.Fatal("Transport.Connect не начался")
+	}
+	disconnectDone := make(chan struct{})
+	go func() {
+		e.Disconnect()
+		close(disconnectDone)
+	}()
+
+	select {
+	case err := <-connectDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Connect error = %v, ожидался context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Connect не был отменён")
+	}
+	select {
+	case <-disconnectDone:
+	case <-time.After(time.Second):
+		t.Fatal("Disconnect не завершил barrier")
+	}
+	if accID, state, _ := e.Status(); accID != "" || state != Disconnected {
+		t.Fatalf("Status = (%q, %v), ожидалось disconnected", accID, state)
+	}
+	select {
+	case <-tr.closed:
+	default:
+		t.Fatal("отменённый транспорт не закрыт")
 	}
 }
 

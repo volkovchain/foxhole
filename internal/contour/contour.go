@@ -6,8 +6,10 @@ package contour
 import (
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/awnumar/memguard"
 
@@ -23,6 +25,7 @@ var ErrAlreadyInitialized = errors.New("contour: already initialized")
 type Contour struct {
 	Dir    string
 	Params crypto.KDFParams
+	mu     sync.Mutex
 }
 
 // New создаёт описатель контура в каталоге dir с продакшн-параметрами KDF.
@@ -43,25 +46,78 @@ func (c *Contour) Exists() bool {
 // Init создаёт новый контур с паролем входа и duress-паролём. Срезы паролей вызывающий
 // затирает сам после возврата.
 func (c *Contour) Init(login, duress []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.Exists() {
 		return ErrAlreadyInitialized
 	}
-	if err := os.MkdirAll(c.Dir, 0o700); err != nil {
-		return err
-	}
-	ks, dek, err := crypto.Create(c.keystorePath(), login, duress, c.Params)
+	dek, err := c.createFresh(login, duress)
 	if err != nil {
 		return err
 	}
-	_ = ks
 	defer crypto.Zero(dek)
-	if _, err := vault.Create(c.vaultPath(), dek); err != nil {
-		return err
-	}
-	if _, err := chat.Create(c.chatPath(), dek); err != nil {
-		return err
-	}
 	return nil
+}
+
+// createFresh создаёт согласованный набор keystore/vault/chat во временном каталоге и
+// публикует keystore последним как commit marker. При ошибке Exists остаётся false, поэтому
+// setup можно безопасно повторить. Вызывающий обязан затереть возвращённый DEK.
+func (c *Contour) createFresh(login, duress []byte) (dek []byte, retErr error) {
+	if err := os.MkdirAll(c.Dir, 0o700); err != nil {
+		return nil, err
+	}
+	stage, err := os.MkdirTemp(c.Dir, ".foxhole-init-*")
+	if err != nil {
+		return nil, err
+	}
+	stageKS := filepath.Join(stage, "keystore.bin")
+	defer func() {
+		cleanupErr := errors.Join(crypto.SecureDelete(stageKS), os.RemoveAll(stage))
+		if cleanupErr != nil {
+			crypto.Zero(dek)
+			dek = nil
+			retErr = errors.Join(retErr, fmt.Errorf("contour: cleanup staging: %w", cleanupErr))
+		}
+	}()
+
+	_, dek, err = crypto.Create(stageKS, login, duress, c.Params)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := vault.Create(filepath.Join(stage, "vault.dat"), dek); err != nil {
+		crypto.Zero(dek)
+		return nil, err
+	}
+	if _, err := chat.Create(filepath.Join(stage, "chat.dat"), dek); err != nil {
+		crypto.Zero(dek)
+		return nil, err
+	}
+
+	// Data-файлы публикуются первыми. Пока keystore отсутствует, неполный набор не считается
+	// инициализированным и будет безопасно заменён следующим Init.
+	for _, name := range []string{"vault.dat", "chat.dat", "keystore.bin"} {
+		if err := os.Rename(filepath.Join(stage, name), filepath.Join(c.Dir, name)); err != nil {
+			crypto.Zero(dek)
+			return nil, err
+		}
+	}
+	if err := syncDirectory(c.Dir); err != nil {
+		crypto.Zero(dek)
+		return nil, err
+	}
+	return dek, nil
+}
+
+func syncDirectory(path string) error {
+	d, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	if err := d.Sync(); err != nil {
+		_ = d.Close()
+		return err
+	}
+	return d.Close()
 }
 
 // Outcome — итог разблокировки.
@@ -91,6 +147,8 @@ type Session struct {
 //
 // password используется синхронно; после возврата вызывающий его затирает.
 func (c *Contour) Unlock(password []byte) (*Session, Outcome, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	ks, err := crypto.Load(c.keystorePath())
 	if err != nil {
 		return nil, Wrong, err
@@ -113,25 +171,36 @@ func (c *Contour) Unlock(password []byte) (*Session, Outcome, error) {
 		return &Session{c: c, ks: ks, dek: buf, vlt: vlt, cht: cht}, Normal, nil
 
 	case crypto.Duress:
-		_ = ks.Destroy()
-		_ = crypto.SecureDelete(c.vaultPath())
-		_ = crypto.SecureDelete(c.chatPath())
+		eraseErr := errors.Join(
+			ks.Destroy(),
+			crypto.SecureDelete(c.vaultPath()),
+			crypto.SecureDelete(c.chatPath()),
+		)
 		decoy := make([]byte, 32)
 		if _, err := rand.Read(decoy); err != nil {
 			return nil, Wrong, err
 		}
-		newKs, newDek, err := crypto.Create(c.keystorePath(), password, decoy, c.Params)
+		newDek, err := c.createFresh(password, decoy)
 		crypto.Zero(decoy)
 		if err != nil {
-			return nil, Wrong, err
+			return nil, Wrong, errors.Join(eraseErr, err)
+		}
+		if eraseErr != nil {
+			crypto.Zero(newDek)
+			return nil, Wrong, fmt.Errorf("contour: duress erase incomplete: %w", eraseErr)
 		}
 		buf := memguard.NewBufferFromBytes(newDek)
-		vlt, err := vault.Create(c.vaultPath(), buf.Bytes())
+		newKs, err := crypto.Load(c.keystorePath())
 		if err != nil {
 			buf.Destroy()
 			return nil, Wrong, err
 		}
-		cht, err := chat.Create(c.chatPath(), buf.Bytes())
+		vlt, err := vault.Open(c.vaultPath(), buf.Bytes())
+		if err != nil {
+			buf.Destroy()
+			return nil, Wrong, err
+		}
+		cht, err := chat.Open(c.chatPath(), buf.Bytes())
 		if err != nil {
 			buf.Destroy()
 			return nil, Wrong, err
@@ -154,11 +223,15 @@ func (s *Session) IsDuress() bool { return s.duress }
 
 // ChangeLoginPassword меняет пароль входа (данные не затрагиваются).
 func (s *Session) ChangeLoginPassword(newPw []byte) error {
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
 	return s.ks.ChangeLoginPassword(s.dek.Bytes(), newPw)
 }
 
 // SetDuressPassword меняет duress-пароль.
 func (s *Session) SetDuressPassword(newPw []byte) error {
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
 	return s.ks.SetDuressPassword(newPw)
 }
 

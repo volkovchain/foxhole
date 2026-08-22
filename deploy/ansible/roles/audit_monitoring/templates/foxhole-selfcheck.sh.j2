@@ -48,7 +48,7 @@ else
   bad "AppArmor не активен"
 fi
 
-# 6) nftables: default-deny на input
+# 6) nftables: default-deny на input и, при strict-egress, на output
 if nft list table inet foxhole >/dev/null 2>&1; then
   if nft list chain inet foxhole input 2>/dev/null | grep -q "policy drop"; then
     ok "nftables input policy drop"
@@ -58,6 +58,13 @@ if nft list table inet foxhole >/dev/null 2>&1; then
 else
   bad "таблица nftables inet foxhole отсутствует"
 fi
+{% if firewall_strict_egress %}
+if nft list chain inet foxhole output 2>/dev/null | grep -q "policy drop"; then
+  ok "nftables output policy drop (strict egress)"
+else
+  bad "nftables output policy не drop при firewall_strict_egress=true"
+fi
+{% endif %}
 
 # 7) ptrace_scope
 if [ "$(sysctl -n kernel.yama.ptrace_scope 2>/dev/null)" = "2" ]; then
@@ -75,21 +82,54 @@ for svc in tor@default foxholed; do
   fi
 done
 
-# 9) onion опубликован
+# 9) runtime-параметры systemd-песочницы
+sandbox="$(systemctl show foxholed.service \
+  --property=NoNewPrivileges,ProtectSystem,ProtectHome,PrivateDevices,PrivateTmp,RestrictNamespaces,MemoryDenyWriteExecute \
+  2>/dev/null)"
+for expected in \
+  NoNewPrivileges=yes \
+  ProtectSystem=strict \
+  ProtectHome=yes \
+  PrivateDevices=yes \
+  PrivateTmp=yes \
+  RestrictNamespaces=yes{% if foxholed_mdwe %} \
+  MemoryDenyWriteExecute=yes{% endif %}; do
+  if grep -qx "$expected" <<<"$sandbox"; then
+    ok "systemd: $expected"
+  else
+    bad "systemd: нет $expected"
+  fi
+done
+
+# 10) onion опубликован и закрыт client-auth
 if [ -f "{{ onion_hs_dir }}/hostname" ]; then
   ok "foxhole onion: $(cat {{ onion_hs_dir }}/hostname)"
 else
   bad "foxhole onion hostname отсутствует"
 fi
+{% if onion_client_auth_enabled %}
+if [ -s "{{ onion_hs_dir }}/authorized_clients/owner.auth" ]; then
+  ok "foxhole onion защищён client-auth"
+else
+  bad "foxhole onion client-auth отсутствует"
+fi
+{% endif %}
 {% if ssh_onion_enabled %}
 if [ -f "{{ ssh_hs_dir }}/hostname" ]; then
   ok "SSH onion: $(cat {{ ssh_hs_dir }}/hostname)"
 else
   bad "SSH onion hostname отсутствует"
 fi
+{% if ssh_onion_client_auth %}
+if [ -s "{{ ssh_hs_dir }}/authorized_clients/owner.auth" ]; then
+  ok "SSH onion защищён client-auth"
+else
+  bad "SSH onion client-auth отсутствует"
+fi
+{% endif %}
 {% endif %}
 
-# 10) обзор нелокальных листенеров
+# 11) обзор нелокальных листенеров
 nonlocal="$(ss -H -ltn 2>/dev/null | grep -Eo '(0\.0\.0\.0|\[::\]|\*):[0-9]+' | sort -u)"
 [ -n "$nonlocal" ] && note "нелокальные листенеры (sshd:22 ожидаем только в bootstrap): $nonlocal"
 

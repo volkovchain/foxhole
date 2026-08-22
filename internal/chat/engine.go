@@ -22,7 +22,8 @@ type IncomingMessage struct {
 // и реальный XMPP-over-Tor (internal/chat/xmpp). Движок не знает деталей протокола.
 type Transport interface {
 	// Connect устанавливает соединение и возвращает канал входящих сообщений. Канал
-	// закрывается при разрыве соединения.
+	// закрывается при разрыве соединения. ctx ограничивает только handshake; после успешного
+	// возврата lifetime соединения управляется Close.
 	Connect(ctx context.Context) (<-chan IncomingMessage, error)
 	// Send отправляет сообщение собеседнику (bare JID).
 	Send(ctx context.Context, peer, body string) error
@@ -38,14 +39,19 @@ type ConnState int
 
 const (
 	Disconnected ConnState = iota
+	Connecting
 	Connected
 )
 
 func (c ConnState) String() string {
-	if c == Connected {
+	switch c {
+	case Connecting:
+		return "подключение"
+	case Connected:
 		return "подключено"
+	default:
+		return "отключено"
 	}
-	return "отключено"
 }
 
 var errNotConnected = errors.New("chat: учётка не подключена")
@@ -60,6 +66,7 @@ type Engine struct {
 	store   *Store
 	factory TransportFactory
 
+	opMu    sync.Mutex // сериализует публикацию/teardown транспортов и WaitGroup barrier
 	mu      sync.Mutex
 	wg      sync.WaitGroup // readLoop + незавершённые Send
 	accID   string
@@ -67,6 +74,7 @@ type Engine struct {
 	state   ConnState
 	cancel  context.CancelFunc
 	lastErr error
+	stopSeq uint64 // увеличивается каждым Disconnect; Connect не публикуется через такой запрос
 }
 
 // NewEngine создаёт движок поверх хранилища и фабрики транспорта.
@@ -77,14 +85,18 @@ func NewEngine(store *Store, factory TransportFactory) *Engine {
 // Connect подключает учётку по ID. Повторный вызов для уже подключённой — no-op.
 // Иное активное соединение предварительно закрывается (с ожиданием).
 func (e *Engine) Connect(accID string) error {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+
 	e.mu.Lock()
 	if e.state == Connected && e.accID == accID {
 		e.mu.Unlock()
 		return nil
 	}
+	startStopSeq := e.stopSeq
 	e.mu.Unlock()
 
-	e.Disconnect() // барьерный teardown существующего соединения
+	e.disconnectUnderOp() // барьерный teardown существующего соединения
 
 	acc, ok := e.store.FindAccount(accID)
 	if !ok {
@@ -96,18 +108,42 @@ func (e *Engine) Connect(accID string) error {
 		return err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	e.mu.Lock()
+	if e.stopSeq != startStopSeq {
+		e.mu.Unlock()
+		cancel()
+		_ = tr.Close()
+		return context.Canceled
+	}
+	e.accID = acc.ID
+	e.cancel = cancel // Disconnect может отменить даже ещё незавершённый Transport.Connect
+	e.state = Connecting
+	e.lastErr = nil
+	e.mu.Unlock()
+
 	ch, err := tr.Connect(ctx)
 	if err != nil {
 		cancel()
-		tr.Close()
-		e.setErr(err)
+		_ = tr.Close()
+		e.mu.Lock()
+		if e.stopSeq == startStopSeq && e.state == Connecting && e.accID == acc.ID {
+			e.accID = ""
+			e.cancel = nil
+			e.state = Disconnected
+			e.lastErr = err
+		}
+		e.mu.Unlock()
 		return err
 	}
 
 	e.mu.Lock()
-	e.accID = acc.ID
+	if e.stopSeq != startStopSeq || e.state != Connecting || e.accID != acc.ID {
+		e.mu.Unlock()
+		cancel()
+		_ = tr.Close()
+		return context.Canceled
+	}
 	e.tr = tr
-	e.cancel = cancel
 	e.state = Connected
 	e.lastErr = nil
 	e.wg.Add(1)
@@ -146,10 +182,28 @@ func (e *Engine) rejoinRooms(ctx context.Context, accID string, gc GroupChat) {
 func (e *Engine) readLoop(accID string, ch <-chan IncomingMessage) {
 	defer e.wg.Done()
 	for msg := range ch {
+		var err error
 		if msg.Room {
-			e.store.AppendRoomMessage(accID, msg.Peer, msg.Nick, msg.Body, msg.Out, msg.Time)
+			_, err = e.store.AppendRoomMessage(accID, msg.Peer, msg.Nick, msg.Body, msg.Out, msg.Time)
 		} else {
-			e.store.AppendIncoming(accID, msg.Peer, msg.Body, msg.Time)
+			_, err = e.store.AppendIncoming(accID, msg.Peer, msg.Body, msg.Time)
+		}
+		if err != nil {
+			var tr Transport
+			e.mu.Lock()
+			if e.accID == accID {
+				e.lastErr = err
+				e.state = Disconnected
+				tr = e.tr
+				if e.cancel != nil {
+					e.cancel()
+				}
+			}
+			e.mu.Unlock()
+			if tr != nil {
+				_ = tr.Close()
+			}
+			return
 		}
 	}
 	e.mu.Lock()
@@ -184,6 +238,23 @@ func (e *Engine) Send(accID, peer, body string) error {
 
 // Disconnect закрывает активное соединение и дожидается завершения всех горутин/отправок.
 func (e *Engine) Disconnect() {
+	// Отмена выполняется до opMu: если Transport.Connect ещё блокируется, он должен получить
+	// cancel, чтобы Disconnect не ждал сетевой timeout целиком.
+	e.mu.Lock()
+	e.stopSeq++
+	if e.cancel != nil {
+		e.cancel()
+	}
+	e.state = Disconnected
+	e.accID = ""
+	e.mu.Unlock()
+
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+	e.disconnectUnderOp()
+}
+
+func (e *Engine) disconnectUnderOp() {
 	e.mu.Lock()
 	tr := e.tr
 	cancel := e.cancel
@@ -197,7 +268,9 @@ func (e *Engine) Disconnect() {
 		cancel()
 	}
 	if tr != nil {
-		tr.Close()
+		if err := tr.Close(); err != nil {
+			e.setErr(err)
+		}
 	}
 	e.wg.Wait()
 }

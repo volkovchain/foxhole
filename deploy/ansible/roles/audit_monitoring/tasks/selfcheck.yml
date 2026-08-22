@@ -41,6 +41,22 @@
   failed_when: false
   check_mode: false
 
+- name: Проверить output-chain nftables
+  ansible.builtin.command: nft list chain inet foxhole output
+  register: foxhole_nft_output
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Проверить runtime-параметры systemd-песочницы foxholed  # noqa command-instead-of-module
+  ansible.builtin.command: >-
+    systemctl show foxholed.service
+    --property=NoNewPrivileges,ProtectSystem,ProtectHome,PrivateDevices,PrivateTmp,RestrictNamespaces,MemoryDenyWriteExecute
+  register: foxhole_systemd_sandbox
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
 - name: Проверить ptrace_scope
   ansible.builtin.command: sysctl -n kernel.yama.ptrace_scope
   register: foxhole_ptrace
@@ -59,13 +75,22 @@
       - foxhole_swap.stdout | trim | length == 0
       - foxhole_aa.rc == 0
       - foxhole_nft.rc == 0
+      - (not (firewall_strict_egress | bool)) or ('policy drop' in foxhole_nft_output.stdout)
       - foxhole_ptrace.stdout | trim == '2'
+      - foxhole_systemd_sandbox.rc == 0
+      - "'NoNewPrivileges=yes' in foxhole_systemd_sandbox.stdout"
+      - "'ProtectSystem=strict' in foxhole_systemd_sandbox.stdout"
+      - "'ProtectHome=yes' in foxhole_systemd_sandbox.stdout"
+      - "'PrivateDevices=yes' in foxhole_systemd_sandbox.stdout"
+      - "'PrivateTmp=yes' in foxhole_systemd_sandbox.stdout"
+      - "'RestrictNamespaces=yes' in foxhole_systemd_sandbox.stdout"
+      - (not (foxholed_mdwe | bool)) or ('MemoryDenyWriteExecute=yes' in foxhole_systemd_sandbox.stdout)
       - ansible_facts.services.get('tor@default.service', {}).get('state', '') == 'running'
       - ansible_facts.services.get('foxholed.service', {}).get('state', '') == 'running'
     fail_msg: >-
       Self-check НЕ пройден. Проверьте: foxholed слушает только 127.0.0.1:{{ foxhole_listen_port }};
-      swap пуст; AppArmor активен; таблица nftables inet foxhole есть; ptrace_scope=2;
-      tor@default и foxholed активны. Детали — в зарегистрированных фактах выше.
+      swap пуст; AppArmor активен; nftables input/strict-egress и systemd sandbox применены;
+      ptrace_scope=2; tor@default и foxholed активны. Детали — в зарегистрированных фактах выше.
     success_msg: "Self-check пройден: loopback-only, swap off, AppArmor on, nftables on, tor+foxholed активны."
   when: not ansible_check_mode
 
@@ -79,6 +104,20 @@
     that:
       - foxhole_onion_hn.stat.exists
     fail_msg: "Нет {{ onion_hs_dir }}/hostname — onion foxhole не опубликован."
+  when: not ansible_check_mode
+
+- name: Проверить client-auth на web-onion
+  ansible.builtin.stat:
+    path: "{{ onion_hs_dir }}/authorized_clients/owner.auth"
+  register: foxhole_web_authfile
+
+- name: ASSERT — web-onion защищён client-auth
+  ansible.builtin.assert:
+    that:
+      - (foxhole_web_authfile.stat.exists | default(false)) or not (onion_client_auth_enabled | bool)
+    fail_msg: >-
+      Для web-onion включён client-auth, но нет
+      {{ onion_hs_dir }}/authorized_clients/owner.auth. Web UI доступен без сетевого второго фактора.
   when: not ansible_check_mode
 
 - name: Проверить client-auth на SSH-onion

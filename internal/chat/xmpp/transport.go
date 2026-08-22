@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/xml"
+	"fmt"
 	"net"
 	"strconv"
 	"sync"
@@ -76,6 +77,8 @@ type transport struct {
 	addr jid.JID
 	sess *mxmpp.Session
 	ch   chan chat.IncomingMessage
+	ctx  context.Context
+	stop context.CancelFunc
 
 	// roster/presence: rmu защищает contacts и pending; обновляются из горутины Serve
 	// (roster push / presence), читаются из web-обработчиков.
@@ -124,19 +127,24 @@ func (t *transport) Connect(ctx context.Context) (<-chan chat.IncomingMessage, e
 	}
 	address := net.JoinHostPort(host, strconv.Itoa(port))
 
-	var dialer proxy.Dialer = proxy.Direct
+	baseDialer := &net.Dialer{Timeout: 20 * time.Second}
+	var dialer proxy.Dialer = baseDialer
 	if t.acc.UseTor {
 		socks := t.cfg.TorSOCKS
 		if socks == "" {
 			socks = "127.0.0.1:9050"
 		}
-		pd, err := proxy.SOCKS5("tcp", socks, nil, proxy.Direct)
+		pd, err := proxy.SOCKS5("tcp", socks, nil, baseDialer)
 		if err != nil {
 			return nil, err
 		}
 		dialer = pd
 	}
-	conn, err := dialer.Dial("tcp", address)
+	contextDialer, ok := dialer.(proxy.ContextDialer)
+	if !ok {
+		return nil, fmt.Errorf("xmpp: dialer не поддерживает отмену")
+	}
+	conn, err := contextDialer.DialContext(ctx, "tcp", address)
 	if err != nil {
 		return nil, err
 	}
@@ -151,8 +159,11 @@ func (t *transport) Connect(ctx context.Context) (<-chan chat.IncomingMessage, e
 		conn.Close()
 		return nil, err
 	}
+	runCtx, stop := context.WithCancel(context.Background())
 	t.sess = session
 	t.ch = make(chan chat.IncomingMessage, 32)
+	t.ctx = runCtx
+	t.stop = stop
 	t.rmu.Lock()
 	t.contacts = map[string]*contactState{}
 	t.pending = map[string]bool{}
@@ -167,6 +178,7 @@ func (t *transport) Connect(ctx context.Context) (<-chan chat.IncomingMessage, e
 	// и сервер отклоняет такую стэнзу как bad-request — сессия не становится available и
 	// входящие сообщения не доставляются. StartElement() корректно опускает пустые to/from.
 	if err := session.Send(ctx, stanza.Presence{}.Wrap(nil)); err != nil {
+		stop()
 		session.Close()
 		return nil, err
 	}
@@ -201,7 +213,7 @@ func (t *transport) Connect(ctx context.Context) (<-chan chat.IncomingMessage, e
 	}()
 	// roster.Fetch — это IQ-раунд-трип, требующий уже запущенного Serve; делаем в фоне, чтобы
 	// не блокировать Connect на сетевом запросе. UI подтянет контакты при следующем рендере.
-	go t.fetchRoster(ctx)
+	go t.fetchRoster(runCtx)
 	return t.ch, nil
 }
 
@@ -213,11 +225,16 @@ func (t *transport) onMessage(m stanza.Message, r xmlstream.TokenReadEncoder) er
 	if mb.Body == "" {
 		return nil
 	}
+	return t.deliver(chat.IncomingMessage{Peer: m.From.Bare().String(), Body: mb.Body, Time: time.Now()})
+}
+
+func (t *transport) deliver(msg chat.IncomingMessage) error {
 	select {
-	case t.ch <- chat.IncomingMessage{Peer: m.From.Bare().String(), Body: mb.Body, Time: time.Now()}:
-	default: // буфер полон — отбрасываем, чтобы не блокировать Serve
+	case t.ch <- msg:
+		return nil
+	case <-t.ctx.Done():
+		return t.ctx.Err()
 	}
-	return nil
 }
 
 func (t *transport) Send(ctx context.Context, peer, body string) error {
@@ -247,6 +264,9 @@ func (t *transport) sendTo(ctx context.Context, to jid.JID, body string) error {
 }
 
 func (t *transport) Close() error {
+	if t.stop != nil {
+		t.stop()
+	}
 	if t.sess != nil {
 		return t.sess.Close()
 	}
