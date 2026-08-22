@@ -1,0 +1,21 @@
+# Тема city.
+alley
+subway
+rooftop
+neon
+district
+tunnel
+bridge
+market
+station
+tower
+plaza
+foundry
+depot
+wharf
+corner
+avenue
+transit
+lot
+gate
+canal

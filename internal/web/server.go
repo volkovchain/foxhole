@@ -1,7 +1,8 @@
 // Package web реализует web-UI Foxhole — однопользовательский сервис, рассчитанный на
-// публикацию как Tor hidden service и доступ из Tor Browser. UI без JavaScript (строгий CSP),
-// серверный рендеринг, сессия с idle-lock и stateful-backoff на вход. Вход duress-паролём
-// прозрачно уничтожает контур и подменяет его пустым (см. internal/contour).
+// публикацию как Tor hidden service и доступ из Tor Browser. UI server-rendered; внутри
+// разблокированного контура есть self-hosted progressive enhancement, а auth-пути остаются без JS.
+// Сессия использует idle-lock и stateful-backoff. Duress-вход уничтожает реальный контур и
+// открывает подставной (см. internal/contour).
 package web
 
 import (
@@ -16,6 +17,8 @@ import (
 	"foxhole/internal/chat/otr"
 	"foxhole/internal/contour"
 	"foxhole/internal/reminder"
+	"foxhole/internal/wallet"
+	"foxhole/internal/wallet/btc"
 )
 
 const cookieName = "foxhole_session"
@@ -41,7 +44,19 @@ type Config struct {
 	// по XMPP на собственный JID (плейнтекст, в обход OTR — тело минимально, без секретов).
 	// По умолчанию false: напоминание остаётся только локально (не покидает контур).
 	RotationNotifyXMPP bool
+	// WalletChainFactory строит chain-бэкенд BTC-кошелька для заданной сети. nil → offline
+	// (адреса приёма работают, баланс недоступен). Боевой neutrino-бэкенд — только через явный
+	// opt-in демона (EXPERIMENTAL, поверх Tor).
+	WalletChainFactory WalletChainFactory
+	// MoneroRPCAddr — адрес monero-wallet-rpc (loopback host:port). Пусто ⇒ XMR-кошелёк отключён.
+	// User/Pass — опциональная HTTP-digest-аутентификация (--rpc-login).
+	MoneroRPCAddr string
+	MoneroRPCUser string
+	MoneroRPCPass string
 }
+
+// WalletChainFactory строит chain-бэкенд для сети net. nil-фабрика ⇒ offline-бэкенд.
+type WalletChainFactory func(net btc.Network) (btc.Chain, error)
 
 // Server — однопользовательский web-сервер контура.
 type Server struct {
@@ -56,17 +71,32 @@ type Server struct {
 	rotationRepeat time.Duration
 	rotationNotify bool
 
+	walletChainFactory WalletChainFactory
+	moneroRPCAddr      string
+	moneroRPCUser      string
+	moneroRPCPass      string
+
 	loginMu   sync.Mutex // сериализует Argon2id/backoff: одновременно выполняется только один login
 	mu        sync.Mutex
 	sess      *contour.Session
 	engine    *chat.Engine
-	token     string // значение сессионной cookie
+	btcSvc    *wallet.BTCService // BTC-кошелёк текущей сессии (nil, если не сконфигурирован)
+	xmrSvc    *wallet.XMRService // XMR-кошелёк текущей сессии (nil, если RPC не задан/не открыт)
+	token     string             // значение сессионной cookie
 	csrf      string
 	lastSeen  time.Time
 	failCount int
 	lockUntil time.Time
 	preAuth   string               // synchronizer token для /setup и /login до появления сессии
 	reminded  map[string]time.Time // ID записи сейфа → время последнего напоминания о ротации
+
+	// convTok/convByKey — непрозрачные токены диалогов/комнат текущей сессии. JID собеседника
+	// или комнаты НЕ должен попадать в URL (история браузера, адресная строка, логи), поэтому
+	// навигация чата идёт по /chat?c=<token>, а токен резолвится в JID только на сервере.
+	// Токен случаен и живёт лишь в пределах разблокированной сессии: после lock/logout ссылки
+	// в истории становятся мёртвыми и несвязываемыми с контактом. См. handlers_chat.go.
+	convTok   map[string]convRef // токен → диалог/комната
+	convByKey map[string]string  // ключ (kind|account|jid) → токен (стабильность токена в сессии)
 }
 
 // NewServer создаёт сервер. IdleTimeout<=0 → 15 минут.
@@ -92,17 +122,23 @@ func NewServer(cfg Config) *Server {
 		repeat = 24 * time.Hour
 	}
 	return &Server{
-		contour:        cfg.Contour,
-		idleTimeout:    idle,
-		now:            now,
-		tpl:            parseTemplates(),
-		chatFactory:    factory,
-		enableOTR:      cfg.EnableOTR,
-		rotationLead:   lead,
-		rotationRepeat: repeat,
-		rotationNotify: cfg.RotationNotifyXMPP,
-		preAuth:        randToken(),
-		reminded:       map[string]time.Time{},
+		contour:            cfg.Contour,
+		idleTimeout:        idle,
+		now:                now,
+		tpl:                parseTemplates(),
+		chatFactory:        factory,
+		enableOTR:          cfg.EnableOTR,
+		rotationLead:       lead,
+		rotationRepeat:     repeat,
+		rotationNotify:     cfg.RotationNotifyXMPP,
+		walletChainFactory: cfg.WalletChainFactory,
+		moneroRPCAddr:      cfg.MoneroRPCAddr,
+		moneroRPCUser:      cfg.MoneroRPCUser,
+		moneroRPCPass:      cfg.MoneroRPCPass,
+		preAuth:            randToken(),
+		reminded:           map[string]time.Time{},
+		convTok:            map[string]convRef{},
+		convByKey:          map[string]string{},
 	}
 }
 
@@ -110,30 +146,77 @@ func NewServer(cfg Config) *Server {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /style.css", s.handleStyle)
+	mux.HandleFunc("GET /app.js", s.handleAppJS)
 	mux.HandleFunc("GET /{$}", s.handleRoot)
 	mux.HandleFunc("POST /setup", s.handleSetup)
 	mux.HandleFunc("POST /login", s.handleLogin)
 	mux.HandleFunc("POST /logout", s.requireAuth(s.handleLogout))
 
 	mux.HandleFunc("GET /vault", s.requireAuth(s.handleList))
+	mux.HandleFunc("POST /vault/search", s.requireAuth(s.handleListSearch)) // поиск/фильтр — POST (не в URL)
 	mux.HandleFunc("GET /vault/new", s.requireAuth(s.handleNewForm))
 	mux.HandleFunc("POST /vault/new", s.requireAuth(s.handleCreate))
+	mux.HandleFunc("POST /vault/gen", s.requireAuth(s.handleGenerate))
 	mux.HandleFunc("GET /vault/{id}", s.requireAuth(s.handleView))
 	mux.HandleFunc("GET /vault/{id}/edit", s.requireAuth(s.handleEditForm))
 	mux.HandleFunc("POST /vault/{id}/edit", s.requireAuth(s.handleUpdate))
 	mux.HandleFunc("POST /vault/{id}/delete", s.requireAuth(s.handleDelete))
 	mux.HandleFunc("POST /vault/{id}/rotate", s.requireAuth(s.handleRotate))
 
+	mux.HandleFunc("GET /links", s.requireAuth(s.handleLinksList))
+	mux.HandleFunc("POST /links/search", s.requireAuth(s.handleLinksSearch)) // поиск/фильтр — POST (не в URL)
+	mux.HandleFunc("GET /links/new", s.requireAuth(s.handleLinksNewForm))
+	mux.HandleFunc("POST /links/new", s.requireAuth(s.handleLinksCreate))
+	mux.HandleFunc("GET /links/{id}/edit", s.requireAuth(s.handleLinksEditForm))
+	mux.HandleFunc("POST /links/{id}/edit", s.requireAuth(s.handleLinksUpdate))
+	mux.HandleFunc("POST /links/{id}/delete", s.requireAuth(s.handleLinksDelete))
+
+	mux.HandleFunc("GET /nick", s.requireAuth(s.handleNickForm))
+	mux.HandleFunc("POST /nick/gen", s.requireAuth(s.handleNickGen))
+
+	// Раздел «Кошелёк»: обзор-список → отдельная страница каждого кошелька → отдельный поток
+	// создания/импорта. Показ сид-фразы — за повторным вводом пароля входа (re-auth).
+	mux.HandleFunc("GET /wallet", s.requireAuth(s.handleWalletOverview))
+	// BTC
+	mux.HandleFunc("GET /wallet/btc", s.requireAuth(s.handleWalletBTC))
+	mux.HandleFunc("GET /wallet/btc/setup", s.requireAuth(s.handleWalletBTCSetupForm))
+	mux.HandleFunc("POST /wallet/btc/setup", s.requireAuth(s.handleWalletBTCSetup))
+	mux.HandleFunc("POST /wallet/btc/receive", s.requireAuth(s.handleWalletBTCNewAddress))
+	mux.HandleFunc("POST /wallet/btc/send", s.requireAuth(s.handleWalletBTCSendPreview))
+	mux.HandleFunc("POST /wallet/btc/send/confirm", s.requireAuth(s.handleWalletBTCSendConfirm))
+	mux.HandleFunc("GET /wallet/btc/seed", s.requireAuth(s.handleWalletBTCSeedForm))
+	mux.HandleFunc("POST /wallet/btc/seed", s.requireAuth(s.handleWalletBTCSeedReveal))
+	// XMR
+	mux.HandleFunc("GET /wallet/xmr", s.requireAuth(s.handleWalletXMR))
+	mux.HandleFunc("GET /wallet/xmr/setup", s.requireAuth(s.handleWalletXMRSetupForm))
+	mux.HandleFunc("POST /wallet/xmr/setup", s.requireAuth(s.handleWalletXMRSetup))
+	mux.HandleFunc("POST /wallet/xmr/receive", s.requireAuth(s.handleWalletXMRNewAddress))
+	mux.HandleFunc("POST /wallet/xmr/send", s.requireAuth(s.handleWalletXMRSendPreview))
+	mux.HandleFunc("POST /wallet/xmr/send/confirm", s.requireAuth(s.handleWalletXMRSendConfirm))
+	mux.HandleFunc("GET /wallet/xmr/seed", s.requireAuth(s.handleWalletXMRSeedForm))
+	mux.HandleFunc("POST /wallet/xmr/seed", s.requireAuth(s.handleWalletXMRSeedReveal))
+
 	mux.HandleFunc("GET /settings", s.requireAuth(s.handleSettings))
 	mux.HandleFunc("POST /settings/passwd", s.requireAuth(s.handlePasswd))
 	mux.HandleFunc("POST /settings/duress", s.requireAuth(s.handleSetDuress))
 
+	// Подставной (decoy) контур: управление только из обычной сессии (в duress-сессии хендлеры
+	// отдают 404). Под requireAuth — валидная сессия + CSRF на POST.
+	mux.HandleFunc("GET /decoy", s.requireAuth(s.handleDecoy))
+	mux.HandleFunc("POST /decoy/enable", s.requireAuth(s.handleDecoyEnable))
+	mux.HandleFunc("POST /decoy/new", s.requireAuth(s.handleDecoyCreate))
+	mux.HandleFunc("POST /decoy/{id}/delete", s.requireAuth(s.handleDecoyDelete))
+
 	mux.HandleFunc("GET /chat", s.requireAuth(s.handleChat))
+	mux.HandleFunc("POST /chat/search", s.requireAuth(s.handleChatSearch)) // поиск по истории — POST (не в URL)
+	// Live-обновления треда/комнаты: пассивный поллинг лёгкого JSON-эндпоинта.
+	// НЕ через requireAuth — пассивная проверка сессии НЕ продлевает idle-lock (см. ниже).
+	mux.HandleFunc("GET /chat/events", s.requireAuthPassive(s.handleChatEvents))
 	mux.HandleFunc("POST /chat/account", s.requireAuth(s.handleChatAddAccount))
 	mux.HandleFunc("POST /chat/account/delete", s.requireAuth(s.handleChatDeleteAccount))
 	mux.HandleFunc("POST /chat/connect", s.requireAuth(s.handleChatConnect))
 	mux.HandleFunc("POST /chat/disconnect", s.requireAuth(s.handleChatDisconnect))
-	mux.HandleFunc("GET /chat/thread", s.requireAuth(s.handleChatThread))
+	mux.HandleFunc("GET /chat/thread", s.requireAuth(s.handleChatThreadRedirect)) // legacy → /chat?…
 	mux.HandleFunc("POST /chat/send", s.requireAuth(s.handleChatSend))
 	mux.HandleFunc("POST /chat/start", s.requireAuth(s.handleChatStart))
 	mux.HandleFunc("POST /chat/otr/start", s.requireAuth(s.handleChatOTRStart))
@@ -146,7 +229,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /chat/contact/approve", s.requireAuth(s.handleChatContactApprove))
 	mux.HandleFunc("POST /chat/contact/deny", s.requireAuth(s.handleChatContactDeny))
 
-	mux.HandleFunc("GET /chat/room", s.requireAuth(s.handleChatRoom))
+	mux.HandleFunc("GET /chat/room", s.requireAuth(s.handleChatRoomRedirect)) // legacy → /chat?…
 	mux.HandleFunc("POST /chat/room/join", s.requireAuth(s.handleChatRoomJoin))
 	mux.HandleFunc("POST /chat/room/leave", s.requireAuth(s.handleChatRoomLeave))
 	mux.HandleFunc("POST /chat/room/send", s.requireAuth(s.handleChatRoomSend))
@@ -210,10 +293,7 @@ func (s *Server) CheckRotations() {
 	body := reminder.Format(fresh)
 	// Локально — всегда: напоминание появляется как входящее в треде «с собой» (под DEK,
 	// видно в web-UI, попадает под duress crypto-erase вместе со всем chat.dat).
-	if _, err := s.sess.Chat().AppendIncoming(accID, acc.JID, body, now); err != nil {
-		s.mu.Unlock()
-		return
-	}
+	_, _ = s.sess.Chat().AppendIncoming(accID, acc.JID, body, now)
 	for _, it := range fresh {
 		s.reminded[it.ID] = now
 	}
@@ -234,8 +314,18 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		// default-src 'none' запрещает в т.ч. любой JavaScript; стили — только свои.
-		h.Set("Content-Security-Policy",
-			"default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+		// Внутри контура (сейф, ссылки, чат) CSP ослаблена до script-src/connect-src 'self'
+		// (свой self-hosted /app.js + fetch на свой origin): live-обновления чата, генерация
+		// пароля и копирование в буфер. Никакого inline и никаких внешних origin — всё
+		// self-contained (go:embed). Критичный путь входа (страница `/`, POST /login, /setup:
+		// ввод паролей до открытия контура) остаётся со строгим default-src 'none' без скриптов
+		// как defense-in-depth. Явное решение владельца ослабить JS-политику (см. docs).
+		csp := "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+		switch r.URL.Path {
+		case "/", "/login", "/setup":
+			csp = "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+		}
+		h.Set("Content-Security-Policy", csp)
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("X-Frame-Options", "DENY")
@@ -260,6 +350,20 @@ func (s *Server) requireAuth(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// requireAuthPassive гейтит live-GET-эндпоинт по пассивной проверке сессии (не продлевает
+// idle-lock). При заблокированной/истёкшей сессии отвечает 401 JSON, а НЕ 303-redirect —
+// чтобы fetch-клиент распознал блокировку и сам ушёл на страницу входа (так idle-lock и
+// проявляется в UI при открытой вкладке чата). CSRF не проверяется: это read-only GET.
+func (s *Server) requireAuthPassive(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.sessionValidPassive(r) {
+			writeJSONStatus(w, http.StatusUnauthorized, map[string]string{"error": "locked"})
+			return
+		}
+		h(w, r)
+	}
+}
+
 // sessionValid проверяет cookie и idle-timeout; при успехе обновляет lastSeen.
 func (s *Server) sessionValid(r *http.Request) bool {
 	s.mu.Lock()
@@ -276,6 +380,28 @@ func (s *Server) sessionValid(r *http.Request) bool {
 		return false
 	}
 	s.lastSeen = s.now()
+	return true
+}
+
+// sessionValidPassive — как sessionValid, но НЕ продлевает сессию (не двигает lastSeen).
+// Для фоновых live-запросов (поллинг входящих): пассивная активность НЕ должна считаться
+// активностью владельца, иначе открытая вкладка чата держала бы контур разблокированным
+// вечно и idle-lock никогда бы не сработал — дыра для anti-coercion инструмента. Истечение
+// idle по-прежнему проверяется и лочит сессию (тогда поллинг получит 401 и уведёт на вход).
+func (s *Server) sessionValidPassive(r *http.Request) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sess == nil {
+		return false
+	}
+	if s.now().Sub(s.lastSeen) > s.idleTimeout {
+		s.lockLocked()
+		return false
+	}
+	c, err := r.Cookie(cookieName)
+	if err != nil || subtle.ConstantTimeCompare([]byte(c.Value), []byte(s.token)) != 1 {
+		return false
+	}
 	return true
 }
 
@@ -323,12 +449,16 @@ func (s *Server) establishLocked(sess *contour.Session) {
 		factory = otr.Factory(factory, sess.Chat())
 	}
 	s.engine = chat.NewEngine(sess.Chat(), factory)
+	s.startWalletLocked() // поднять BTC-кошелёк сессии, если сконфигурирован
+	s.startXMRLocked()    // открыть XMR-кошелёк (monero-wallet-rpc), если сконфигурирован
 	s.token = randToken()
 	s.csrf = randToken()
 	s.lastSeen = s.now()
 	s.failCount = 0
 	s.lockUntil = time.Time{}
 	s.reminded = map[string]time.Time{} // новая сессия — напоминания считаются заново
+	s.convTok = map[string]convRef{}    // и новые токены диалогов (старые из истории мертвы)
+	s.convByKey = map[string]string{}
 }
 
 func (s *Server) lockLocked() {
@@ -338,6 +468,17 @@ func (s *Server) lockLocked() {
 		s.engine.Disconnect()
 		s.engine = nil
 	}
+	// Останавливаем chain-клиент кошелька до затирания DEK: горячие ключи и сетевой доступ
+	// не должны переживать сессию (docs/02 §5.1).
+	if s.btcSvc != nil {
+		_ = s.btcSvc.Stop()
+		s.btcSvc = nil
+	}
+	// Закрываем XMR-кошелёк на ноде (close_wallet выгружает ключи из процесса monero-wallet-rpc).
+	if s.xmrSvc != nil {
+		_ = s.xmrSvc.Stop()
+		s.xmrSvc = nil
+	}
 	if s.sess != nil {
 		s.sess.Close()
 		s.sess = nil
@@ -345,6 +486,8 @@ func (s *Server) lockLocked() {
 	s.token = ""
 	s.csrf = ""
 	s.reminded = map[string]time.Time{}
+	s.convTok = nil // токены диалогов не переживают сессию (JID-ссылки становятся мёртвыми)
+	s.convByKey = nil
 }
 
 // currentEngine возвращает активный движок чата (или nil, если сессия закрыта).
@@ -367,6 +510,19 @@ func (s *Server) withSession(w http.ResponseWriter, r *http.Request, fn func(*co
 	fn(s.sess, s.csrf)
 }
 
+// withSessionJSON — вариант withSession для JSON-эндпоинтов: держит s.mu на время fn
+// (сериализует доступ к store/DEK относительно idle-lock, как withSession), но при
+// отсутствии сессии отвечает 401 JSON вместо redirect. lastSeen не трогает.
+func (s *Server) withSessionJSON(w http.ResponseWriter, _ *http.Request, fn func(*contour.Session)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sess == nil {
+		writeJSONStatus(w, http.StatusUnauthorized, map[string]string{"error": "locked"})
+		return
+	}
+	fn(s.sess)
+}
+
 // --- helpers ---
 
 func (s *Server) html(w http.ResponseWriter, page string, data viewData) {
@@ -382,6 +538,14 @@ func (s *Server) html(w http.ResponseWriter, page string, data viewData) {
 func (s *Server) handleStyle(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/css; charset=utf-8")
 	w.Write(styleCSS)
+}
+
+// handleAppJS отдаёт встроенный (go:embed) клиентский скрипт live-обновлений чата. Только
+// self-hosted, без CDN. Скрипт подключается лишь на экране чата (см. templates/chat.html) и
+// не влияет на страницы, работающие вовсе без JS (вход, сейф).
+func (s *Server) handleAppJS(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+	w.Write(appJS)
 }
 
 func redirect(w http.ResponseWriter, r *http.Request, to string) {

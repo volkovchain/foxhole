@@ -1,10 +1,9 @@
-{{define "title"}}{{.Peer}}{{end}}
-{{define "head"}}<meta http-equiv="refresh" content="15">{{end}}
-{{define "content"}}
-<p class="crumb">
-  <a href="/chat">← Чат</a> · <strong>{{.Peer}}</strong>
-  <a href="/chat/thread?account={{.AccountID}}&amp;peer={{.Peer}}" class="muted small">↻ обновить</a>
-</p>
+{{define "threadPane"}}
+<div class="pane-head">
+  <a href="/chat" class="back">← Список</a>
+  <strong class="pane-title">{{.Peer}}</strong>
+  <a href="/chat?c={{.ConvToken}}" class="muted small">↻ обновить</a>
+</div>
 
 {{if .Security.Supported}}
   <div class="otr {{if .Security.Active}}otr-on{{else}}otr-off{{end}}">
@@ -67,15 +66,9 @@
   <p class="muted small otr">E2E-шифрование недоступно (учётка не подключена либо демо-loopback).</p>
 {{end}}
 
-<div class="thread">
-  {{range .Thread}}
-    <div class="msg {{if .Out}}out{{else}}in{{end}}">
-      <span class="body">{{.Body}}</span>
-      <span class="muted small time">{{.Time.Format "15:04"}}</span>
-    </div>
-  {{else}}
-    <p class="muted">Сообщений пока нет. Напишите первым.</p>
-  {{end}}
+<div class="thread" id="thread" data-kind="peer" data-c="{{.ConvToken}}">
+  {{if .HistoryLimited}}<p class="muted small center">Показаны последние сообщения.</p>{{end}}
+  {{range .Thread}}{{template "msgRow" .}}{{else}}<p class="muted thread-empty">Сообщений пока нет. Напишите первым.</p>{{end}}
 </div>
 
 <form method="post" action="/chat/send" class="compose" autocomplete="off">
@@ -85,5 +78,34 @@
   <input name="body" placeholder="Сообщение…" autofocus required>
   <button type="submit">Отправить</button>
 </form>
-<p class="muted small">Страница обновляется автоматически каждые 15 с. Текст в поле при автообновлении не сохраняется.</p>
+<noscript><p class="muted small">Страница обновляется автоматически каждые 15 с. Текст в поле при автообновлении не сохраняется. С включённым JavaScript сообщения появляются мгновенно, без перезагрузки.</p></noscript>
+{{end}}
+
+{{/* msgRow — одна строка 1:1-сообщения. Общий partial для полной страницы и live-ответа
+     (/chat/events, отправка через fetch). data-id — курсор и ключ дедупликации на клиенте. */}}
+{{define "msgRow"}}<div class="msg {{if .Out}}out{{else}}in{{end}}" data-id="{{.ID}}"><span class="body">{{.Body}}</span><span class="muted small time">{{.Time.Format "15:04"}}</span></div>{{end}}
+
+{{/* searchPane — результаты поиска по истории чата (Selected == "search"). Сниппет уже
+     экранирован сервером (template.HTML с безопасным <mark>). */}}
+{{define "searchPane"}}
+<div class="pane-head">
+  <a href="/chat" class="back">← Список</a>
+  <strong class="pane-title">Поиск: «{{.Query}}»</strong>
+</div>
+{{if .Results}}
+  {{if .ResultsLimited}}<p class="muted small center">Показаны первые {{len .Results}} совпадений — уточните запрос.</p>{{end}}
+  <ul class="convs search-results">
+    {{range .Results}}
+    <li>
+      <a href="{{.URL}}">
+        <span class="jid">{{if .Room}}👥 {{end}}{{.Peer}}{{if and .Room .Nick}} · {{.Nick}}{{end}}</span>
+        <span class="muted small time">{{.Time.Format "02.01 15:04"}}</span>
+      </a>
+      <span class="body">{{if .Out}}→ {{end}}{{.Snippet}}</span>
+    </li>
+    {{end}}
+  </ul>
+{{else}}
+  <div class="empty"><p class="muted">Ничего не найдено по запросу «{{.Query}}».</p></div>
+{{end}}
 {{end}}

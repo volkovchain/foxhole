@@ -79,7 +79,11 @@
 - [x] Архитектура: движок чата (`internal/chat`) за абстракцией `Transport`; хранилище
       `chat.dat` (учётки + история), зашифровано тем же DEK и входит в duress crypto-erase.
 - [x] 1:1-переписка, история, диалоги, непрочитанные, пометка прочтения — под тестами (`-race`).
-- [x] Web-UI чата (учётки, диалоги, тред) без JS; обновление треда через `meta refresh`; CSRF.
+- [x] Поиск по истории чата (`chat.Store.Search` + `/chat?q=`): подстрока без учёта регистра по
+      телу/JID/нику, 1:1 и комнаты, только активная учётка, сниппет с безопасной подсветкой
+      `<mark>`, ссылки на тред/комнату. Под тестами (`-race` в `internal/chat`, httptest в web).
+- [x] Web-UI чата (учётки, диалоги, тред); CSRF. Обновление треда — изначально `meta refresh` (no-JS),
+      позднее доведено до live-обновлений на минимальном JS (см. врезку «Снято (live-чат)» ниже).
 - [x] loopback-транспорт (эхо) — тесты/демо без сервера; проверен httptest + живым демоном.
 - [x] Реальный транспорт **XMPP** (`internal/chat/xmpp`: mellium, SOCKS5, STARTTLS, SASL,
       presence) — **проверен против живого сервера** (ejabberd 26.4.0): дозвон, STARTTLS с
@@ -139,9 +143,16 @@
       (настоящий процесс + 30s-тикер + HTTP, loopback-транспорт).
 - [ ] OMEMO — M4.
 
-**M3-упрощения:** история одним блобом (как сейф); одно активное соединение; обновление треда
-автообновлением страницы (no-JS), а не SSE. OTR-сессии эфемерны (re-AKE при переподключении —
-это и даёт forward secrecy); персистится только долговременный ключ.
+**M3-упрощения:** история одним блобом (как сейф); одно активное соединение. OTR-сессии эфемерны
+(re-AKE при переподключении — это и даёт forward secrecy); персистится только долговременный ключ.
+
+> **Снято (live-чат):** тред больше не обновляется полной перезагрузкой. Реализованы live-обновления
+> на минимальном self-hosted JS (`/app.js`, go:embed): входящие/исходящие появляются без перезагрузки
+> (`fetch` + пассивный поллинг `GET /chat/events`, ~4 с), счётчики непрочитанного и presence обновляются
+> на лету. Прогрессивное улучшение: без JS — `meta-refresh` в `<noscript>` + POST-формы; критичные пути
+> без JS. CSP ослаблена точечно только на `/chat*`. Пассивный поллинг НЕ продлевает idle-lock. Проверено
+> httptest + живым демоном. Открытый вопрос «SSE vs long-poll» ([03 §7](03-architecture.md)) закрыт в
+> пользу поллинга; SSE/long-poll — возможная оптимизация позже.
 
 **Готово, когда:** ✅ ядро чата + UI + loopback + реальный XMPP (clearnet, в т.ч. через живой демон
 с pin'ом CA) + **E2E OTRv3** + **SMP-верификация** + **roster/контакты с presence** + **напоминания
@@ -201,6 +212,39 @@ XEP-0384 (wire-формат под libsignal) + PubSub для device-list/bundle
 **Готово, когда:** пройден чеклист hardening; нет известных утечек ключей; crypto-erase
 подтверждён на целевом носителе.
 
+## M6 — Горячие кошельки BTC/XMR — *код готов (0–4); живая проверка на testnet/stagenet — за владельцем*
+
+Цель: раздел «Кошелёк» с горячими кошельками Bitcoin и Monero внутри контура; ключи под DEK →
+под duress crypto-erase; весь сетевой трафик только через Tor. См. `prompts/08` (фича) и
+`prompts/09` (деплой нод). Финансово- и крипто-критично — отдельное ревью (дух M5).
+
+- [x] **Подсистема `internal/wallet`** — Store под DEK (BTC-сид/xpub/индексы, XMR wallet-файл+пароль),
+      вшита во ВСЕ пути контура: `openNormal`/`reincarnateDecoy`/`reincarnateEmpty`/`OpenDecoy`;
+      `wallet.dat` в `SecureDelete`-ветках duress и в decoy-раскладке. `wallet.dat` включён в `.foxbak`.
+      Покрыто тестами (`TestDuressErasesWallet` и др.).
+- [x] **BTC (нативно на Go)** — HD BIP32/39/44/**84** (bech32), деривация из xpub (watch-only),
+      **KAT на официальных векторах BIP84**; отправка через `btcsuite/txauthor` (coin-select/fee/change/
+      dust), подпись P2WPKH, **проверка подписи движком `txscript`** офлайн; суммы — `int64` сатоши.
+      Chain-бэкенд **neutrino/BIP158 поверх Tor** — EXPERIMENTAL, opt-in, дефолт offline (адреса
+      приёма работают без сети). Живой скан баланса/бродкаст на testnet — за владельцем.
+- [x] **XMR (драйвим `monero-wallet-rpc`)** — JSON-RPC клиент + HTTP-digest; open/close_wallet,
+      баланс/адрес/субадрес/история/перевод/validate_address; суммы — `uint64` piconero (без float).
+      Мок-нода в тестах (digest-хендшейк, точность >2⁵³). Ключи Monero — в процессе ноды (вне memguard).
+- [x] **Web `/wallet`** — оба кошелька: баланс, приём (адрес + inline-SVG QR), история, отправка с
+      экраном подтверждения (получатель/сумма/комиссия); no-JS, CSP/CSRF не ослаблены. Жизненный цикл:
+      chain-клиент/`close_wallet` на idle-lock/logout/duress (ключи не переживают сессию).
+- [x] **Деплой (`prompts/09`)** — роли `monero_node` (monerod + monero-wallet-rpc) и опц. `bitcoin_node`:
+      захардненные systemd-сервисы, egress **onion-only через выделенные Tor SocksPort'ы**, RPC на
+      loopback, LUKS-assert, провенанс бинарников, AppArmor; nftables owner-drop + selfcheck анти-leak.
+      `ansible-lint` (production) зелёный; фактическая проверка на живом хосте — за владельцем.
+- [ ] **Живая верификация (за владельцем):** приём/баланс/отправка на **testnet** (BTC neutrino через
+      Tor) и **stagenet** (XMR через `monerod`+`monero-wallet-rpc`); подтверждение отсутствия
+      clearnet/DNS-leak у нод (`foxhole-selfcheck`). Начинать с малых сумм после ревью.
+
+**Готово, когда:** ✅ код всех этапов (подсистема+BTC+XMR+web+деплой) под тестами (unit/KAT/httptest/
+`-race`, `ansible-lint`); ⏳ живой прогон на testnet/stagenet через Tor и проверка анти-leak — остаток
+за владельцем (нет тестовой среды с нодами в CI).
+
 ---
 
 ## Сводка рисков
@@ -211,6 +255,10 @@ XEP-0384 (wire-формат под libsignal) + PubSub для device-list/bundle
 | Гарантии стирания на SSD/CoW | duress слабее ожидаемого | уничтожаем маленький ключ + FDE-том ([04 §6](04-crypto-design.md#6)) |
 | Бэкапы vs duress | данные переживают erase | решено: по умолчанию бэкапов нет ([04 §7](04-crypto-design.md)) |
 | Изъятие разблокированного сервера | утечка DEK из RAM | короткий idle-TO, mlock, swap/гибернация off ([02 §5.1](02-threat-model.md#51)) |
-| Tor Browser ограничивает JS | деградация live-чата | минимум JS, SSE→long-poll fallback, узкая поверхность |
+| Tor Browser ограничивает JS | деградация live-чата | реализовано: один self-hosted `/app.js` только на `/chat`, поллинг `GET /chat/events`; без JS — `meta-refresh` (`<noscript>`) + POST-формы; критичные пути без JS; CSP-релакс точечно на `/chat*` |
 | Ложное/несработавшее duress | потеря данных или провал защиты | тест-векторы и негативные тесты в M1 |
 | Onion-адрес скомпрометирован | онлайн-брут входа | onion client-auth + backoff + стойкая фраза |
+| Горячие кошельки: изъятие разблокированного сервера = потеря денег | безвозвратная потеря средств | watch-only-hot, spend-ключ не резидентен, короткий idle-lock, ключи не переживают сессию, только Tor; ставка §5.1 повышена ([02](02-threat-model.md#51)) |
+| Ошибка деривации/подписи/единиц | потеря средств | KAT-векторы BIP84, проверка подписи движком txscript, целочисленные суммы, отдельное крипто-ревью; не катаем свою крипту (btcsuite / monero-wallet-rpc) |
+| Бэкап сида vs duress | монеты доступны в обход duress | `.foxbak` OFF by default, крупное предупреждение; сид в бэкапе — актив, хранить офлайн ([02](02-threat-model.md) §5.2) |
+| Clearnet/DNS-leak крипто-нод | деанон адресов/намерений | egress-only Tor (systemd IPAddressAllow + nftables owner-drop + onion-only флаги), selfcheck-проверка ([prompts/09]) |

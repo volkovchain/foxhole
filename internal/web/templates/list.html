@@ -6,7 +6,9 @@
   <p class="muted">Контур пуст. <a href="/vault/new">Добавить первый доступ →</a></p>
 {{else}}
 
-<form method="get" action="/vault" class="search" role="search">
+{{/* Поиск/фильтр — POST, чтобы запрос и тег не попадали в URL/историю браузера. */}}
+<form method="post" action="/vault/search" class="search" role="search">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
   <input type="search" name="q" value="{{.Query}}" placeholder="Поиск: название, логин, хост, тег, заметка…" autofocus>
   {{if .Tag}}<input type="hidden" name="tag" value="{{.Tag}}">{{end}}
   <button type="submit">Искать</button>
@@ -14,9 +16,10 @@
 </form>
 
 {{if .AllTags}}
-<p class="tagbar">
-  {{range .AllTags}}<a href="/vault?tag={{.}}" class="tag{{if eq . $.Tag}} active{{end}}">{{.}}</a>{{end}}
-</p>
+<form method="post" action="/vault/search" class="tagbar">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  {{range .AllTags}}<button type="submit" name="tag" value="{{.}}" class="tag{{if eq . $.Tag}} active{{end}}">{{.}}</button>{{end}}
+</form>
 {{end}}
 
 {{if or .Query .Tag}}
@@ -32,7 +35,7 @@
       <td><a href="/vault/{{.ID}}">{{.Title}}</a></td>
       <td><span class="tag">{{.Type}}</span></td>
       <td>{{.Username}}</td>
-      <td class="tags">{{range .Tags}}<a href="/vault?tag={{.}}" class="tag">{{.}}</a> {{end}}</td>
+      <td class="tags">{{if .Tags}}<form method="post" action="/vault/search" class="tagform"><input type="hidden" name="csrf" value="{{$.CSRF}}">{{range .Tags}}<button type="submit" name="tag" value="{{.}}" class="tag">{{.}}</button> {{end}}</form>{{end}}</td>
       <td>
         {{if .Overdue}}<span class="warn">⚠ просрочена</span>
         {{else if .NextDue}}<span class="muted small">до {{.NextDue}}</span>

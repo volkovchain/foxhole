@@ -15,7 +15,19 @@
   <label>Теги (через запятую)<input type="text" name="tags" value="{{.Form.Tags}}"></label>
   <label>Заметки<textarea name="notes" rows="3">{{.Form.Notes}}</textarea></label>
   <label>Период ротации, дней (0 = нет)<input type="number" name="rotation_days" min="0" value="{{.Form.RotationDays}}"></label>
-  <label>Секрет<input type="text" name="secret" value="{{.Form.Secret}}" autocomplete="off" required></label>
+  <label>Секрет
+    <span class="field-with-btn">
+      <input id="secret" type="text" name="secret" value="{{.Form.Secret}}" autocomplete="off" required>
+      {{/* Генерация. Без JS — submit на /vault/gen: сервер генерирует и перерисовывает форму
+           (formnovalidate — чтобы пустой required-секрет не блокировал генерацию). С JS —
+           обработчик data-genpw перехватывает клик и генерирует локально (static/app.js). */}}
+      <button type="submit" class="btn ghost" formaction="/vault/gen" formmethod="post" formnovalidate
+              data-genpw="secret" data-entropy="gen-entropy">Сгенерировать</button>
+    </span>
+  </label>
+  <input type="hidden" name="gen_action" value="{{.Form.Action}}">
+  <p id="gen-entropy" class="muted small"{{if not .Form.GenEntropy}} hidden{{end}}>{{if .Form.GenEntropy}}оценка стойкости сгенерированного секрета: ≈ {{printf "%.0f" .Form.GenEntropy}} бит{{end}}</p>
+  <p class="muted small">Для типа «totp»: вставьте <code>otpauth://…</code>-ссылку или голый base32-сид 2FA.</p>
   <button type="submit">{{.Form.SubmitLabel}}</button>
 </form>
 {{end}}

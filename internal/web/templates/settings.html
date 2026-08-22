@@ -3,6 +3,47 @@
 <h1>Настройки</h1>
 
 <section class="card narrow">
+  <h2>Учётные записи XMPP</h2>
+  {{if .Accounts}}
+  <ul class="accounts">
+    {{range .Accounts}}
+    <li>
+      <span class="jid">{{.JID}}{{if .UseTor}} <span class="tag">tor</span>{{end}}</span>
+      {{if eq .ID $.ActiveAccount}}
+        <span class="tag ok">{{$.ConnStatus}}</span>
+        <form method="post" action="/chat/disconnect" class="inline">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}"><button class="linkbtn">отключить</button>
+        </form>
+      {{else}}
+        <form method="post" action="/chat/connect" class="inline">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="account" value="{{.ID}}">
+          <button class="linkbtn">подключить</button>
+        </form>
+      {{end}}
+      <form method="post" action="/chat/account/delete" class="inline">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="account" value="{{.ID}}">
+        <button class="linkbtn danger" title="удалить">×</button>
+      </form>
+    </li>
+    {{end}}
+  </ul>
+  {{else}}<p class="muted">Учёток нет — добавьте ниже, затем подключитесь и переходите в <a href="/chat">Чат</a>.</p>{{end}}
+
+  <details{{if not .Accounts}} open{{end}}>
+    <summary>+ Добавить учётку</summary>
+    <form method="post" action="/chat/account" autocomplete="off">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <label>JID<input name="jid" placeholder="you@jabber.example" required></label>
+      <label>Пароль<input type="password" name="password" autocomplete="off"></label>
+      <label>Сервер (опц., напр. xxx.onion)<input name="server"></label>
+      <label>Порт<input type="number" name="port" value="5222"></label>
+      <label class="check"><input type="checkbox" name="use_tor" value="1" checked> через Tor</label>
+      <button type="submit">Добавить</button>
+    </form>
+  </details>
+</section>
+
+<section class="card narrow">
   <h2>Сменить пароль входа</h2>
   <form method="post" action="/settings/passwd" autocomplete="off">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -22,4 +63,24 @@
     <button type="submit">Сменить</button>
   </form>
 </section>
+
+{{if not .IsDuress}}
+<section class="card narrow">
+  <h2>Подставной контур (decoy)</h2>
+  {{if .DecoyEnabled}}
+  <p class="muted small">Под duress откроется правдоподобный подставной сейф вместо пустоты.
+  Держите его «живым».</p>
+  <p><a href="/decoy">Управление подставным сейфом →</a></p>
+  {{else}}
+  <p class="muted small">Сейчас под duress открывается пустой контур. Включите decoy, чтобы
+  показывать правдоподобный подставной сейф. Потребуется ваш duress-пароль (это не вход —
+  реальные данные не трогаются).</p>
+  <form method="post" action="/decoy/enable" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Duress-пароль<input type="password" name="duress" required autocomplete="off"></label>
+    <button type="submit">Включить decoy</button>
+  </form>
+  {{end}}
+</section>
+{{end}}
 {{end}}

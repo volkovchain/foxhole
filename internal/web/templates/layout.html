@@ -6,6 +6,10 @@
 <title>{{template "title" .}} · Foxhole</title>
 <link rel="stylesheet" href="/style.css">
 {{block "head" .}}{{end}}
+{{/* Self-hosted (go:embed) прогрессивное улучшение внутри контура: live-обновления чата,
+     генерация пароля, копирование в буфер. Загружается только на авторизованных страницах —
+     страница входа (/,/login,/setup) остаётся вовсе без JS (строгий CSP, см. securityHeaders). */}}
+{{if .Authed}}<script src="/app.js" defer></script>{{end}}
 </head>
 <body>
 <header class="topbar">
@@ -14,6 +18,9 @@
   <nav>
     <a href="/vault">Сейф</a>
     <a href="/chat">Чат</a>
+    <a href="/links">Ссылки</a>
+    <a href="/wallet">Кошелёк</a>
+    <a href="/nick">Ники</a>
     <a href="/vault/new">+ Добавить</a>
     <a href="/settings">Настройки</a>
     <form method="post" action="/logout" class="inline">

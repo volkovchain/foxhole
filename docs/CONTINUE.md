@@ -74,6 +74,12 @@
   но НЕ по секрету) и панель кликабельных тегов (точный фильтр, активный помечен `class="tag active"`);
   теги кликабельны в списке и в карточке. Без JS (GET, server-rendered), CSP не ослаблён.
   **Проверено:** unit (`vault.TestFilter`/`TestAllTags`), httptest UI, живой демон (curl + строгий CSP).
+  **Поиск по истории чата** — `chat.Store.Search(account, query)` (линейный проход под `s.mu`,
+  подстрока без учёта регистра по `Body`/`Peer`/`Nick`, 1:1 и комнаты, сортировка по убыв. времени)
+  + `/chat?q=` на едином экране чата (`Selected == "search"`): сниппет вокруг совпадения с безопасной
+  подсветкой `<mark>` (части экранированы через `html/template`), ссылка на тред/комнату, лимит 200 +
+  пометка об усечении. Только активная учётка. Запрос не логируется, `no-store` уже стоит, в live-поллинг
+  не добавлялся. **Проверено:** `chat.TestSearch` (`-race`), httptest `TestChatSearchUI`.
 
 - **M4 (часть 1) — MUC (групповые чаты, XEP-0045) — готово**: `internal/chat/xmpp/muc.go`
   (реализован напрямую на stanza-примитивах: mellium `muc` не трекает участников и его presence-
@@ -98,6 +104,21 @@
   E2E (видно в UI комнаты). Решение зафиксировано в docs/05-roadmap.md (M4) — это один из двух
   допустимых исходов критерия M4 («OMEMO либо внедрён, либо явно отложен с обоснованием»).
 
+- **Live-обновления чата — готово**: `internal/web/static/app.js` (self-hosted, go:embed, отдаётся с
+  `/app.js`). Входящие появляются в открытом треде/комнате без перезагрузки, отправка через `fetch`
+  (поле сохраняет фокус/текст, скролл у низа), счётчики непрочитанного и presence в сайдбаре — на лету.
+  Механизм: пассивный поллинг `GET /chat/events` (~4 с), рендер сообщений фрагментами на сервере
+  (`msgRow`/`roomMsgRow`), курсор `after=<msgID>` + `Store.MessagesAfter`, дедуп по `data-id` на клиенте.
+  Отправка (`/chat/send`, `/chat/room/send`) при `X-Requested-With: fetch` отвечает JSON вместо 303.
+  **Прогрессивное улучшение:** без JS — `meta-refresh` в `<noscript>` + POST-формы; вход/сейф без JS.
+  CSP ослаблена точечно только на `/chat*` (`script-src/connect-src 'self'`; path-aware в
+  `securityHeaders`). **Пассивный поллинг НЕ продлевает idle-lock** (`sessionValidPassive`/
+  `requireAuthPassive`/`withSessionJSON`); при блокировке — 401 → на вход. **Проверено:** httptest
+  (`TestChatLiveEventsAndAjaxSend`, `TestLivePollDoesNotExtendSession`, `TestCSPRelaxedOnlyOnChat`,
+  `TestChatNoJSFallbackIntact`, `chat.TestMessagesAfter`) и **живым демоном** (curl: CSP, `/app.js`,
+  AJAX-отправка, поллинг с эхом, дедуп курсором, 401 без сессии). Открытый вопрос «SSE vs long-poll»
+  закрыт в пользу поллинга (docs/03 §7).
+
 **Следующие задачи по приоритету:**
 1. **M5:** hardening/аудит (см. docs/05) — финальная стадия (аудит крипто/duress, обнуление
    памяти, timing на разблокировке, crypto-erase на реальном носителе, CSP/Tor Browser).
@@ -114,8 +135,15 @@ go test -tags integration -race -count=1 ./internal/chat/xmpp/ ./internal/chat/o
 ```
 
 **Жёсткие правила проекта:**
-- Безопасность важнее фич. UI строго **без JavaScript** (CSP `default-src 'none'`); чат
-  обновляется `meta refresh`. CSP не ослаблять без явного решения владельца.
+- Безопасность важнее фич. Путь входа (`/`, `/login`, `/setup`) — **строго без JavaScript**
+  (CSP `default-src 'none'`), это критичный путь ввода паролей до открытия контура; не ослаблять.
+  Внутри контура (решение владельца, 2026-07) JS-политика ослаблена ради удобства: единый self-hosted
+  `/app.js` (go:embed) на `/vault`, `/links`, `/chat` даёт live-обновления чата, генерацию пароля
+  (`crypto.getRandomValues`) и копирование в буфер (с автоочисткой ~25 с); CSP там —
+  `script-src/connect-src 'self'` (без inline и внешних origin). Прогрессивное улучшение сохранено:
+  без JS всё работает (meta-refresh + POST-формы у чата, ручной ввод/выделение в сейфе). Пассивный
+  поллинг `GET /chat/events` НЕ продлевает idle-lock. Дальнейшее ослабление CSP (в т.ч. путь входа) —
+  только с явного решения владельца.
 - **Честность:** не выдавать непроверенный сетевой код за рабочий. Что нельзя проверить здесь —
   помечать EXPERIMENTAL и оставлять безопасный дефолт (loopback).
 - Любой секрет/ключ — только через `memguard`/zeroing. Duress-путь (crypto-erase +

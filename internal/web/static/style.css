@@ -95,7 +95,13 @@ a.tag:hover { border-color: var(--accent); color: var(--fg); }
 form.search { display: flex; gap: .5rem; margin: 0 0 1rem; flex-wrap: wrap; align-items: center; }
 form.search input[type=search] { flex: 1; min-width: 12rem; margin: 0; }
 .tagbar { display: flex; flex-wrap: wrap; gap: .35rem; margin: 0 0 1rem; }
-a.tag.active { color: var(--accent-fg); background: var(--accent); border-color: var(--accent); }
+.tag.active { color: var(--accent-fg); background: var(--accent); border-color: var(--accent); }
+/* Теги-фильтры — POST-кнопки (тег не уходит в URL), но выглядят как ссылки-пилюли a.tag.
+   Селектор .tag (класс) перекрывает базовый button по специфичности, кроме font-weight/hover. */
+button.tag { font-weight: 400; }
+button.tag:hover { filter: none; border-color: var(--accent); color: var(--fg); }
+.tagform { display: inline; margin: 0; }
+form.tagbar { padding: 0; border: none; }
 .btn.ghost { background: transparent; border: 1px solid var(--line); color: var(--muted); font-weight: 600; }
 .btn.ghost:hover { border-color: var(--accent); color: var(--fg); filter: none; }
 td.tags { max-width: 16rem; }
@@ -107,6 +113,15 @@ dl.fields dd { margin: 0; }
 .secret-box, details { margin: .8rem 0; }
 summary { cursor: pointer; color: var(--accent); }
 input.secret { font-size: 1rem; margin-top: .5rem; }
+
+/* TOTP-код: крупно и с разрядкой для удобного чтения/ввода */
+.totp-code { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; margin: .5rem 0 .3rem; }
+.totp-code #totp-code { font-size: 1.8rem; letter-spacing: .18em; }
+
+/* поле + кнопка (генерация/копирование) в одну строку; на узком окне кнопка переносится */
+.field-with-btn { display: flex; gap: .5rem; align-items: stretch; margin-top: .3rem; flex-wrap: wrap; }
+.field-with-btn input { flex: 1; min-width: 12rem; margin: 0; }
+.field-with-btn .btn { white-space: nowrap; }
 ul.history { margin: .6rem 0 0; padding-left: 1.1rem; }
 ul.history code { background: var(--panel2); padding: .05rem .3rem; border-radius: 4px; }
 
@@ -145,3 +160,36 @@ label.check input { width: auto; margin: 0; }
 .dot { color: var(--muted); font-size: .8rem; }
 .dot.on { color: #6f9f55; }
 ul.contacts .jid { flex: 0; }
+
+/* --- единый экран чата: список + открытый тред/комната --- */
+.chat { display: grid; grid-template-columns: minmax(240px, 320px) 1fr; gap: 1.4rem; align-items: start; }
+.chat-list { min-width: 0; border-right: 1px solid var(--line); padding-right: 1.2rem; }
+.chat-list h2 { font-size: .9rem; margin: 1.1rem 0 .5rem; }
+.chat-status { display: flex; align-items: center; gap: .6rem; margin-bottom: .6rem; flex-wrap: wrap; }
+.chat-list .convs li { padding-left: .3rem; padding-right: .3rem; }
+.chat-list .convs li.active { background: var(--panel2); border-radius: 6px; }
+/* формы в узкой колонке списка складываются вертикально */
+.chat-list .newconv { flex-wrap: wrap; }
+.chat-list .newconv input, .chat-list .newconv button { flex: 1 1 100%; width: auto; margin: 0; }
+
+.chat-main { min-width: 0; }
+.pane-head { display: flex; align-items: center; gap: .7rem; margin: 0 0 .6rem; flex-wrap: wrap; }
+.pane-title { flex: 1; word-break: break-all; }
+.pane-head .back { display: none; } /* на широком экране список уже виден слева */
+.empty { padding: 2.5rem 1rem; text-align: center; }
+.center { text-align: center; }
+
+/* узкое окно (Tor Browser по умолчанию / мобильный): одна панель за раз */
+@media (max-width: 720px) {
+  .chat { grid-template-columns: 1fr; }
+  .chat.has-thread .chat-list { display: none; }
+  .chat:not(.has-thread) .chat-main { display: none; }
+  .chat-list { border-right: none; padding-right: 0; }
+  .pane-head .back { display: inline; }
+}
+
+/* раздел «Ссылки» */
+.list td.linkcell a { word-break: break-all; }
+.list td.rowactions { white-space: nowrap; text-align: right; }
+.list td.rowactions .btn { margin-right: .4rem; }
+.list tr.noterow td { border-bottom: 1px solid var(--line); padding-top: 0; }

@@ -18,6 +18,9 @@
 | `internal/crypto` | Argon2id, XChaCha20-Poly1305, keystore, atomic write и secure delete |
 | `internal/contour` | Единый lifecycle: init, normal unlock, duress/reincarnation, закрытие DEK |
 | `internal/vault` | Зашифрованный CRUD, версии секретов, ротация и поиск |
+| `internal/links` | Зашифрованные закладки, теги, поиск и URL-валидация |
+| `internal/wallet` | Зашифрованные BTC/XMR wallet state и безопасные domain-операции |
+| `internal/pwgen`, `internal/nickgen`, `internal/otp` | Генераторы и TOTP без сетевых зависимостей |
 | `internal/chat` | Зашифрованный store, engine и интерфейсы транспорта/roster/MUC/E2E |
 | `internal/chat/otr` | OTRv3-декоратор для 1:1, SMP и хранение ключа под DEK |
 | `internal/chat/xmpp` | Mellium XMPP transport, STARTTLS, Tor SOCKS5, roster и MUC |
@@ -28,7 +31,7 @@
 Основные потоки:
 
 ```text
-CLI/HTTP -> contour.Session -> vault.Vault + chat.Store -> internal/crypto
+CLI/HTTP -> contour.Session -> vault/chat/links/wallet stores -> internal/crypto
 web -> chat.Engine -> OTR (только 1:1 XMPP) -> XMPP -> Tor SOCKS5
 foxholed shutdown/idle-lock -> Engine.Disconnect barrier -> Session.Close -> DEK destroy
 ```
@@ -39,9 +42,10 @@ foxholed shutdown/idle-lock -> Engine.Disconnect barrier -> Session.Close -> DEK
 
 - Безопасность важнее удобства. Не ослабляй модель угроз без явного решения владельца.
 - `foxholed` слушает только loopback. Не добавляй bind на `0.0.0.0`, `::` или clearnet-публикацию.
-- Web UI работает без JavaScript. Сохраняй строгий CSP `default-src 'none'`, server-rendered формы,
-  CSRF на каждом state-changing POST, `no-store` и безопасные cookie.
-- Duress-пароль необратимо уничтожает реальный контур и создаёт пустой. Никогда не запускай этот
+- Auth-пути `/`, `/login`, `/setup` работают без JavaScript под строгим CSP. Внутри открытого
+  контура допустим только self-hosted `/app.js` как progressive enhancement; server-rendered fallback,
+  CSRF на каждом state-changing POST, `no-store` и безопасные cookie обязательны.
+- Duress-пароль необратимо уничтожает реальный контур и открывает засеянный decoy (legacy v1 — пустой). Никогда не запускай этот
   путь вручную на реальном каталоге; тесты используют только `t.TempDir()` или отдельный `/tmp`.
 - Login и duress слоты должны оставаться неразличимыми по формату и максимально по таймингу.
   При изменении unlock всегда проверяй оба слота до ветвления.
@@ -89,7 +93,7 @@ go test -race -count=1 ./...
 
 - Следуй обычному Go: `gofmt`, маленькие интерфейсы у потребителя, явные ошибки, table-driven tests
   там, где это упрощает негативные сценарии. Пользовательские сообщения и комментарии — по-русски.
-- Сохраняй форматы `keystore.bin`, `vault.dat` и `chat.dat` совместимыми. Изменение формата требует
+- Сохраняй форматы `keystore.bin`, `vault.dat`, `chat.dat`, `links.dat` и `wallet.dat` совместимыми. Изменение формата требует
   версии, миграции/явного отказа, corrupted-input tests и обновления `docs/04-crypto-design.md`.
 - Новая фича должна пройти сквозной путь: модель/store -> domain API -> transport/handler -> template
   или CLI -> позитивные и негативные тесты -> документация текущего статуса.

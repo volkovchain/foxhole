@@ -14,6 +14,15 @@ Log notice syslog
 
 # SOCKS только для localhost — нужен foxholed для XMPP-over-Tor (-tor-socks).
 SocksPort {{ tor_socks_host }}:{{ tor_socks_port }}
+{% if deploy_monero_node %}
+# Выделенный SocksPort для monerod: stream isolation — трафик ноды идёт отдельными цепочками и
+# не коррелирует с web-UI/XMPP (prompts/09).
+SocksPort {{ tor_socks_host }}:{{ monero_socks_port }} IsolateDestAddr IsolateDestPort
+{% endif %}
+{% if deploy_bitcoin_node %}
+# Выделенный SocksPort для bitcoind (stream isolation).
+SocksPort {{ tor_socks_host }}:{{ bitcoin_socks_port }} IsolateDestAddr IsolateDestPort
+{% endif %}
 SocksPolicy accept 127.0.0.0/8
 SocksPolicy reject *
 

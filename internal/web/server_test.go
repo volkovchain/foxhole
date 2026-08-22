@@ -1,6 +1,7 @@
 package web
 
 import (
+	"html"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -14,6 +15,7 @@ import (
 
 	"foxhole/internal/contour"
 	"foxhole/internal/crypto"
+	"foxhole/internal/otp"
 )
 
 var testKDF = crypto.KDFParams{Time: 1, Memory: 8 * 1024, Threads: 1, KeyLen: 32}
@@ -29,6 +31,11 @@ func newTestServer(t *testing.T) (*Server, *clock, *contour.Contour) {
 	c.Params = testKDF
 	clk := &clock{t: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)}
 	s := NewServer(Config{Contour: c, IdleTimeout: 15 * time.Minute, Now: clk.now})
+	// Останавливаем сессию (движок чата + его горутины, chain-клиент кошелька) ДО удаления
+	// t.TempDir: иначе фоновая персистентность (напр. loopback-эхо → chat.dat) может писать в
+	// каталог во время RemoveAll и ронять cleanup («directory not empty»). Cleanup LIFO —
+	// зарегистрирован после t.TempDir, поэтому выполняется раньше его удаления.
+	t.Cleanup(s.Lock)
 	return s, clk, c
 }
 
@@ -151,6 +158,61 @@ func TestSetupLoginAndCRUD(t *testing.T) {
 	}
 }
 
+var secretValRe = regexp.MustCompile(`id="secret"[^>]*value="([^"]*)"`)
+
+// TestGeneratePrefill проверяет серверный (без JS) путь генерации: POST /vault/gen
+// перерисовывает форму с непустым секретом (не редиректит, не через GET), сохраняет
+// прочие поля и целевой Action, показывает оценку энтропии, не ослабляет CSP.
+func TestGeneratePrefill(t *testing.T) {
+	s, _, _ := newTestServer(t)
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+	cl := newClient(t)
+	doSetup(t, cl, ts.URL, "login", "duress")
+	doLogin(t, cl, ts.URL, "login").Body.Close()
+	csrf := grabCSRF(t, cl, ts.URL)
+
+	resp, err := cl.PostForm(ts.URL+"/vault/gen", url.Values{
+		"csrf": {csrf}, "title": {"GitHub"}, "type": {"password"},
+		"username": {"neo"}, "secret": {""}, "gen_action": {"/vault/new"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("gen: ожидался 200 (перерисовка формы), получен %d", resp.StatusCode)
+	}
+	if loc := resp.Header.Get("Location"); loc != "" {
+		t.Fatalf("gen не должен редиректить, Location=%q", loc)
+	}
+	// CSP не ослаблена: тот же строгий заголовок, что и на остальных страницах контура.
+	if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") || !strings.Contains(csp, "script-src 'self'") {
+		t.Fatalf("неожиданный CSP: %q", csp)
+	}
+	page := body(t, resp)
+
+	m := secretValRe.FindStringSubmatch(page)
+	if m == nil || m[1] == "" {
+		t.Fatalf("секрет не предзаполнен в форме: %s", page)
+	}
+	// В value спецсимволы (&,<,>,") экранированы html/template — снимаем экранирование
+	// перед подсчётом реальной длины секрета.
+	secret := html.UnescapeString(m[1])
+	if l := len([]rune(secret)); l != 20 { // pwgen.DefaultLength
+		t.Errorf("длина сгенерированного секрета %d, ожидалось 20 (raw %q)", l, m[1])
+	}
+	// Прочие поля сохранены; форма нацелена обратно на создание.
+	if !strings.Contains(page, `value="GitHub"`) || !strings.Contains(page, `value="neo"`) {
+		t.Error("gen не сохранил введённые поля формы")
+	}
+	if !strings.Contains(page, `action="/vault/new"`) || !strings.Contains(page, `name="gen_action" value="/vault/new"`) {
+		t.Error("gen не сохранил целевой Action формы")
+	}
+	if !strings.Contains(page, "оценка стойкости") || !strings.Contains(page, "бит") {
+		t.Error("gen не показал оценку энтропии")
+	}
+}
+
 func TestVaultSearchAndTagFilter(t *testing.T) {
 	s, _, _ := newTestServer(t)
 	ts := httptest.NewServer(s.Handler())
@@ -184,12 +246,12 @@ func TestVaultSearchAndTagFilter(t *testing.T) {
 	if !strings.Contains(all, `name="q"`) {
 		t.Fatalf("нет формы поиска: %s", all)
 	}
-	if !strings.Contains(all, `href="/vault?tag=work"`) {
-		t.Fatalf("нет ссылки фильтра по тегу work: %s", all)
+	if !strings.Contains(all, `name="tag" value="work"`) {
+		t.Fatalf("нет кнопки фильтра по тегу work: %s", all)
 	}
 
-	// фильтр по тегу work → GitHub и AWS, без Mail; активный чип помечен
-	work := body(t, mustGet(t, cl, ts.URL+"/vault?tag=work"))
+	// фильтр по тегу work (POST — тег не уходит в URL) → GitHub и AWS, без Mail; активный чип помечен
+	work := body(t, mustPostForm(t, cl, ts.URL+"/vault/search", url.Values{"csrf": {csrf}, "tag": {"work"}}))
 	if !strings.Contains(work, ">GitHub<") || !strings.Contains(work, ">AWS<") {
 		t.Fatalf("фильтр work должен содержать GitHub и AWS: %s", work)
 	}
@@ -200,18 +262,105 @@ func TestVaultSearchAndTagFilter(t *testing.T) {
 		t.Fatalf("активный тег не помечен классом active: %s", work)
 	}
 
-	// свободный поиск q=git → только GitHub
-	git := body(t, mustGet(t, cl, ts.URL+"/vault?q=git"))
+	// свободный поиск q=git (POST) → только GitHub
+	git := body(t, mustPostForm(t, cl, ts.URL+"/vault/search", url.Values{"csrf": {csrf}, "q": {"git"}}))
 	if !strings.Contains(git, ">GitHub<") || strings.Contains(git, ">AWS<") || strings.Contains(git, ">Mail<") {
 		t.Fatalf("поиск git должен дать только GitHub: %s", git)
 	}
 
 	// несуществующий тег → «Ничего не найдено»
-	none := body(t, mustGet(t, cl, ts.URL+"/vault?tag=несуществующий"))
+	none := body(t, mustPostForm(t, cl, ts.URL+"/vault/search", url.Values{"csrf": {csrf}, "tag": {"несуществующий"}}))
 	if !strings.Contains(none, "Ничего не найдено") {
 		t.Fatalf("ожидалось «Ничего не найдено»: %s", none)
 	}
 	// (исключение секрета из поиска decisively проверено в vault.TestFilter)
+}
+
+func TestTOTPCreateAndView(t *testing.T) {
+	s, clk, _ := newTestServer(t)
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+	cl := newClient(t)
+	doSetup(t, cl, ts.URL, "login", "duress")
+	doLogin(t, cl, ts.URL, "login").Body.Close()
+	csrf := grabCSRF(t, cl, ts.URL)
+
+	const seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ" // "12345678901234567890" в base32
+
+	create := func(title, secret string) string {
+		t.Helper()
+		resp, err := cl.PostForm(ts.URL+"/vault/new", url.Values{
+			"csrf": {csrf}, "title": {title}, "type": {"totp"},
+			"secret": {secret}, "rotation_days": {"0"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != http.StatusSeeOther {
+			t.Fatalf("create %s: status %d body %s", title, resp.StatusCode, body(t, resp))
+		}
+		resp.Body.Close()
+		// Найти ID только что созданной записи в списке.
+		list := body(t, mustGet(t, cl, ts.URL+"/vault"))
+		row := regexp.MustCompile(`/vault/([0-9a-f]{8,})">` + regexp.QuoteMeta(title)).FindStringSubmatch(list)
+		if row == nil {
+			t.Fatalf("id записи %s не найден в списке: %s", title, list)
+		}
+		return row[1]
+	}
+
+	// Запись из голого base32-сида (дефолты SHA1/6/30).
+	rawID := create("RawTOTP", seed)
+	wantRaw := mustKey(t, seed).Code(clk.t)
+	rawView := body(t, mustGet(t, cl, ts.URL+"/vault/"+rawID))
+	if !strings.Contains(rawView, wantRaw) {
+		t.Fatalf("карточка raw-TOTP без кода %s: %s", wantRaw, rawView)
+	}
+	if !strings.Contains(rawView, "действует ещё") {
+		t.Fatalf("карточка TOTP без остатка времени: %s", rawView)
+	}
+
+	// Запись из otpauth://-URI с не-дефолтными параметрами (SHA256/8/30).
+	uri := "otpauth://totp/Acme:alice@x?secret=" + seed + "&algorithm=SHA256&digits=8&period=30"
+	uriID := create("UriTOTP", uri)
+	wantURI := mustKey(t, uri).Code(clk.t)
+	if len(wantURI) != 8 {
+		t.Fatalf("ожидался 8-значный код, получен %q", wantURI)
+	}
+	uriView := body(t, mustGet(t, cl, ts.URL+"/vault/"+uriID))
+	if !strings.Contains(uriView, wantURI) {
+		t.Fatalf("карточка uri-TOTP без кода %s: %s", wantURI, uriView)
+	}
+
+	// Инвариант: сид не попадает в поиск (Filter исключает Secret).
+	found := body(t, mustPostForm(t, cl, ts.URL+"/vault/search", url.Values{"csrf": {csrf}, "q": {"GEZDGNBV"}}))
+	if !strings.Contains(found, "Ничего не найдено") {
+		t.Fatalf("поиск по сиду не должен ничего находить: %s", found)
+	}
+
+	// Невалидный сид → форма с ошибкой, не 500 и не редирект.
+	resp, err := cl.PostForm(ts.URL+"/vault/new", url.Values{
+		"csrf": {csrf}, "title": {"Bad"}, "type": {"totp"},
+		"secret": {"это-не-base32-!!!"}, "rotation_days": {"0"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("битый сид: ожидался 200 с формой, получен %d", resp.StatusCode)
+	}
+	if b := body(t, resp); !strings.Contains(b, "неверный TOTP-сид") {
+		t.Fatalf("нет сообщения об ошибке сида: %s", b)
+	}
+}
+
+func mustKey(t *testing.T, input string) otp.Key {
+	t.Helper()
+	k, err := otp.Parse(input)
+	if err != nil {
+		t.Fatalf("otp.Parse(%q): %v", input, err)
+	}
+	return k
 }
 
 func TestAuthGate(t *testing.T) {
@@ -482,6 +631,17 @@ func TestConcurrentLoginSerializedBeforeBackoffCheck(t *testing.T) {
 func mustGet(t *testing.T, cl *http.Client, u string) *http.Response {
 	t.Helper()
 	resp, err := cl.Get(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp
+}
+
+// mustPostForm отправляет POST-форму (без следования редиректу — как newClient) и возвращает
+// ответ. Используется там, где поиск/фильтр переехали с GET-query на POST (запрос не в URL).
+func mustPostForm(t *testing.T, cl *http.Client, u string, form url.Values) *http.Response {
+	t.Helper()
+	resp, err := cl.PostForm(u, form)
 	if err != nil {
 		t.Fatal(err)
 	}

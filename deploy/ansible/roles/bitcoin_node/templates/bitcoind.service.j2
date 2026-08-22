@@ -1,0 +1,78 @@
+# {{ ansible_managed }}
+# bitcoind — узел Bitcoin. Egress НАРУЖУ только через Tor (-onlynet=onion); RPC/P2P — loopback.
+# IPAddressAllow=localhost на уровне сокетов гарантирует отсутствие прямого clearnet (только Tor
+# SOCKS на 127.0.0.1). Инбаунд отключён (-listen=0), DNS отключён (-dns=0 -dnsseed=0).
+#
+# ВНИМАНИЕ (анти-leak): сверяйте флаги с ОФИЦИАЛЬНЫМ doc/tor.md Bitcoin Core под вашу версию.
+# Без onion-пиров (bitcoin_onion_peers) при -onlynet=onion узел может не найти пиров — задайте
+# реальные .onion-ноды.
+[Unit]
+Description=Bitcoin daemon (bitcoind) egress-only via Tor
+After=network-online.target tor@default.service
+Wants=network-online.target tor@default.service
+
+[Service]
+Type=simple
+User={{ bitcoin_user }}
+Group={{ bitcoin_group }}
+ExecStart={{ bitcoind_bin_path }} -datadir={{ bitcoin_data_dir }} -daemon=0 \
+{% if bitcoin_network == 'test' %}
+    -testnet \
+{% elif bitcoin_network == 'signet' %}
+    -signet \
+{% endif %}
+    -proxy={{ tor_socks_host }}:{{ bitcoin_socks_port }} -onlynet=onion \
+    -listen=0 -dns=0 -dnsseed=0 \
+    -rpcbind={{ bitcoin_rpc_host }} -rpcport={{ bitcoin_rpc_port }} -rpcallowip=127.0.0.1 \
+{% if bitcoin_block_filters %}
+    -blockfilterindex=1 -peerblockfilters=1 \
+{% endif %}
+{% for peer in bitcoin_onion_peers %}
+    -addnode={{ peer }} \
+{% endfor %}
+{% if bitcoin_rpc_user | length > 0 %}
+    -rpcuser={{ bitcoin_rpc_user }} -rpcpassword={{ bitcoin_rpc_pass }} \
+{% endif %}
+    -printtoconsole=1
+
+Restart=on-failure
+RestartSec=5
+
+# --- Песочница ---
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths={{ bitcoin_data_dir }}
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateMounts=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+{% if bitcoin_mdwe %}
+MemoryDenyWriteExecute=yes
+{% endif %}
+RemoveIPC=yes
+UMask=0077
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @mount @swap @reboot @raw-io @obsolete @debug @module @clock @cpu-emulation
+LimitCORE=0
+
+# --- Сеть: только loopback. Наружу — исключительно через Tor SOCKS на 127.0.0.1. ---
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressAllow=localhost
+IPAddressDeny=any
+
+[Install]
+WantedBy=multi-user.target

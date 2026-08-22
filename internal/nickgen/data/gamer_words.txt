@@ -1,0 +1,25 @@
+# Игровые слова для gamer-leet.
+shadow
+blade
+ghost
+night
+owl
+proxy
+dark
+reaper
+sniper
+frost
+venom
+storm
+raven
+viper
+wolf
+blaze
+fury
+havoc
+rogue
+phantom
+striker
+hunter
+savage
+riot

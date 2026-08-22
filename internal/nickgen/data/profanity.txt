@@ -1,0 +1,26 @@
+# Базовый мультиязычный профанити-фильтр (корни, матчатся по подстроке).
+# Список намеренно сдержанный; цель — не выдать явно оскорбительный ник.
+fuck
+shit
+cunt
+bitch
+bastard
+whore
+slut
+faggot
+nigger
+retard
+rape
+nazi
+pussy
+dick
+hui
+pizd
+blyad
+suka
+yeban
+ebal
+mudak
+pidor
+gandon
+zalup

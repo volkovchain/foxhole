@@ -1,0 +1,19 @@
+---
+# monero_node — monerod + monero-wallet-rpc как отдельные захардненные systemd-сервисы на loopback.
+# Egress monerod наружу — только через Tor (onion-only); wallet-rpc общается лишь с monerod по
+# loopback. Foxhole драйвит wallet-rpc (см. prompts/08, 09).
+- name: Сервис-пользователь и каталоги monero
+  ansible.builtin.import_tasks: user.yml
+
+- name: Требование LUKS под блокчейном/wallet-файлами
+  ansible.builtin.import_tasks: luks.yml
+
+- name: Доставка бинарников (с проверкой контрольной суммы)
+  ansible.builtin.import_tasks: binary.yml
+
+- name: Systemd-юниты с песочницей (monerod + monero-wallet-rpc)
+  ansible.builtin.import_tasks: service.yml
+
+- name: AppArmor-профили (defense-in-depth)
+  ansible.builtin.import_tasks: apparmor.yml
+  when: monero_apparmor_manage | bool

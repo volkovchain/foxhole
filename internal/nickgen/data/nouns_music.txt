@@ -1,0 +1,19 @@
+# Тема music.
+tempo
+octave
+reverb
+chord
+static
+vinyl
+echo
+tremor
+drone
+rhythm
+cadence
+treble
+fugue
+loop
+sample
+bassline
+refrain
+overtone

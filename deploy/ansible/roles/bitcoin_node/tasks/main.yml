@@ -1,0 +1,19 @@
+---
+# bitcoin_node (ОПЦИОНАЛЬНО) — bitcoind как захардненный systemd-сервис, egress только через Tor
+# (onion-only). Для BTC-бэкенда neutrino этот узел НЕ обязателен (foxholed сам ходит к пирам через
+# Tor); роль нужна лишь на пути «свой полный узел» (напр. neutrino к своему bitcoind по onion).
+- name: Сервис-пользователь и каталог bitcoin
+  ansible.builtin.import_tasks: user.yml
+
+- name: Требование LUKS под блокчейном
+  ansible.builtin.import_tasks: luks.yml
+
+- name: Доставка бинарника bitcoind (с проверкой контрольной суммы)
+  ansible.builtin.import_tasks: binary.yml
+
+- name: Systemd-юнит с песочницей
+  ansible.builtin.import_tasks: service.yml
+
+- name: AppArmor-профиль (defense-in-depth)
+  ansible.builtin.import_tasks: apparmor.yml
+  when: bitcoin_apparmor_manage | bool

@@ -15,11 +15,22 @@ import (
 
 	"foxhole/internal/chat"
 	"foxhole/internal/crypto"
+	"foxhole/internal/links"
 	"foxhole/internal/vault"
+	"foxhole/internal/wallet"
 )
 
-// ErrAlreadyInitialized — контур уже создан.
-var ErrAlreadyInitialized = errors.New("contour: already initialized")
+var (
+	// ErrAlreadyInitialized — контур уже создан.
+	ErrAlreadyInitialized = errors.New("contour: already initialized")
+	// ErrDecoyInDuress — управление decoy недоступно из duress-сессии: подставной контур уже
+	// «стал» текущим, курировать нечего.
+	ErrDecoyInDuress = errors.New("contour: decoy management unavailable in a duress session")
+	// ErrDecoyExists — decoy уже включён (keystore уже в формате v2).
+	ErrDecoyExists = errors.New("contour: decoy already enabled")
+	// ErrNoDecoy — decoy не включён (legacy-контур v1 без держателя).
+	ErrNoDecoy = errors.New("contour: decoy not enabled")
+)
 
 // Contour — расположение и параметры контура на диске.
 type Contour struct {
@@ -36,6 +47,15 @@ func New(dir string) *Contour {
 func (c *Contour) keystorePath() string { return filepath.Join(c.Dir, "keystore.bin") }
 func (c *Contour) vaultPath() string    { return filepath.Join(c.Dir, "vault.dat") }
 func (c *Contour) chatPath() string     { return filepath.Join(c.Dir, "chat.dat") }
+func (c *Contour) linksPath() string    { return filepath.Join(c.Dir, "links.dat") }
+func (c *Contour) walletPath() string   { return filepath.Join(c.Dir, "wallet.dat") }
+
+// Пути подставного (decoy) контура: блобы под decoy-DEK и держатель decoy-DEK под реальным DEK.
+func (c *Contour) decoyVaultPath() string  { return filepath.Join(c.Dir, "decoy-vault.dat") }
+func (c *Contour) decoyChatPath() string   { return filepath.Join(c.Dir, "decoy-chat.dat") }
+func (c *Contour) decoyLinksPath() string  { return filepath.Join(c.Dir, "decoy-links.dat") }
+func (c *Contour) decoyWalletPath() string { return filepath.Join(c.Dir, "decoy-wallet.dat") }
+func (c *Contour) decoyKeyPath() string    { return filepath.Join(c.Dir, "decoy.key") }
 
 // Exists сообщает, инициализирован ли контур.
 func (c *Contour) Exists() bool {
@@ -43,81 +63,163 @@ func (c *Contour) Exists() bool {
 	return err == nil
 }
 
-// Init создаёт новый контур с паролем входа и duress-паролём. Срезы паролей вызывающий
-// затирает сам после возврата.
+// Init создаёт новый контур с паролем входа и duress-паролём. Контур создаётся сразу в формате
+// v2 с ПУСТЫМ подставным (decoy) контуром: под duress откроется decoy, а не пустота (владелец
+// наполняет decoy позже — см. Session.OpenDecoy). Срезы паролей вызывающий затирает сам.
 func (c *Contour) Init(login, duress []byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.init(login, duress)
+}
+
+func (c *Contour) init(login, duress []byte) (retErr error) {
 	if c.Exists() {
 		return ErrAlreadyInitialized
 	}
-	dek, err := c.createFresh(login, duress)
+	if err := os.MkdirAll(c.Dir, 0o700); err != nil {
+		return err
+	}
+	stageDir, err := os.MkdirTemp(c.Dir, ".init-*")
 	if err != nil {
 		return err
 	}
-	defer crypto.Zero(dek)
-	return nil
-}
-
-// createFresh создаёт согласованный набор keystore/vault/chat во временном каталоге и
-// публикует keystore последним как commit marker. При ошибке Exists остаётся false, поэтому
-// setup можно безопасно повторить. Вызывающий обязан затереть возвращённый DEK.
-func (c *Contour) createFresh(login, duress []byte) (dek []byte, retErr error) {
-	if err := os.MkdirAll(c.Dir, 0o700); err != nil {
-		return nil, err
-	}
-	stage, err := os.MkdirTemp(c.Dir, ".foxhole-init-*")
-	if err != nil {
-		return nil, err
-	}
-	stageKS := filepath.Join(stage, "keystore.bin")
+	stage := &Contour{Dir: stageDir, Params: c.Params}
 	defer func() {
-		cleanupErr := errors.Join(crypto.SecureDelete(stageKS), os.RemoveAll(stage))
-		if cleanupErr != nil {
-			crypto.Zero(dek)
-			dek = nil
-			retErr = errors.Join(retErr, fmt.Errorf("contour: cleanup staging: %w", cleanupErr))
+		cleanupErr := errors.Join(
+			crypto.SecureDelete(stage.keystorePath()),
+			crypto.SecureDelete(stage.decoyKeyPath()),
+			os.RemoveAll(stageDir),
+		)
+		if retErr != nil && cleanupErr != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("cleanup staging: %w", cleanupErr))
 		}
 	}()
 
-	_, dek, err = crypto.Create(stageKS, login, duress, c.Params)
+	_, realDEK, decoyDEK, err := crypto.CreateWithDecoy(stage.keystorePath(), login, duress, c.Params)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if _, err := vault.Create(filepath.Join(stage, "vault.dat"), dek); err != nil {
-		crypto.Zero(dek)
-		return nil, err
-	}
-	if _, err := chat.Create(filepath.Join(stage, "chat.dat"), dek); err != nil {
-		crypto.Zero(dek)
-		return nil, err
-	}
+	defer crypto.Zero(realDEK)
+	defer crypto.Zero(decoyDEK)
 
-	// Data-файлы публикуются первыми. Пока keystore отсутствует, неполный набор не считается
-	// инициализированным и будет безопасно заменён следующим Init.
-	for _, name := range []string{"vault.dat", "chat.dat", "keystore.bin"} {
-		if err := os.Rename(filepath.Join(stage, name), filepath.Join(c.Dir, name)); err != nil {
-			crypto.Zero(dek)
-			return nil, err
-		}
+	if err := stage.createRealBlobs(realDEK); err != nil {
+		return err
 	}
-	if err := syncDirectory(c.Dir); err != nil {
-		crypto.Zero(dek)
-		return nil, err
+	if err := stage.createDecoyBlobs(decoyDEK); err != nil {
+		return err
 	}
-	return dek, nil
+	if err := stage.writeDecoyHolder(realDEK, decoyDEK); err != nil {
+		return err
+	}
+	return c.publishStage(stage)
 }
 
-func syncDirectory(path string) error {
-	d, err := os.Open(path)
+// publishStage публикует ciphertext-файлы первыми, а keystore — последним как commit marker.
+// Поэтому оборванная инициализация не выглядит готовым контуром и может быть безопасно повторена.
+func (c *Contour) publishStage(stage *Contour) error {
+	data := [][2]string{
+		{stage.vaultPath(), c.vaultPath()},
+		{stage.chatPath(), c.chatPath()},
+		{stage.linksPath(), c.linksPath()},
+		{stage.walletPath(), c.walletPath()},
+		{stage.decoyVaultPath(), c.decoyVaultPath()},
+		{stage.decoyChatPath(), c.decoyChatPath()},
+		{stage.decoyLinksPath(), c.decoyLinksPath()},
+		{stage.decoyWalletPath(), c.decoyWalletPath()},
+		{stage.decoyKeyPath(), c.decoyKeyPath()},
+	}
+	for _, mv := range data {
+		if err := os.Rename(mv[0], mv[1]); err != nil {
+			return err
+		}
+	}
+	if err := os.Rename(stage.keystorePath(), c.keystorePath()); err != nil {
+		return err
+	}
+	return syncDirectory(c.Dir)
+}
+
+func syncDirectory(dir string) error {
+	f, err := os.Open(dir)
 	if err != nil {
 		return err
 	}
-	if err := d.Sync(); err != nil {
-		_ = d.Close()
+	defer f.Close()
+	return f.Sync()
+}
+
+func (c *Contour) createRealBlobs(dek []byte) error {
+	if _, err := vault.Create(c.vaultPath(), dek); err != nil {
 		return err
 	}
-	return d.Close()
+	if _, err := chat.Create(c.chatPath(), dek); err != nil {
+		return err
+	}
+	if _, err := links.Create(c.linksPath(), dek); err != nil {
+		return err
+	}
+	if _, err := wallet.Create(c.walletPath(), dek); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (c *Contour) createDecoyBlobs(dek []byte) error {
+	if _, err := vault.Create(c.decoyVaultPath(), dek); err != nil {
+		return err
+	}
+	if _, err := chat.Create(c.decoyChatPath(), dek); err != nil {
+		return err
+	}
+	if _, err := links.Create(c.decoyLinksPath(), dek); err != nil {
+		return err
+	}
+	if _, err := wallet.Create(c.decoyWalletPath(), dek); err != nil {
+		return err
+	}
+	return nil
+}
+
+// writeDecoyHolder сохраняет decoy-DEK, обёрнутый под реальным DEK (decoy.key) — так обычная
+// (Normal) сессия может открывать decoy для КУРИРОВАНИЯ, не зная duress-пароля. Держатель гибнет
+// при crypto-erase вместе с остальными данными под реальным DEK.
+func (c *Contour) writeDecoyHolder(realDEK, decoyDEK []byte) error {
+	blob, err := crypto.Encrypt(realDEK, decoyDEK)
+	if err != nil {
+		return err
+	}
+	return crypto.WriteFileAtomic(c.decoyKeyPath(), blob, 0o600)
+}
+
+// readDecoyDEK извлекает decoy-DEK из держателя под реальным DEK. Вызывающий обязан затереть.
+func (c *Contour) readDecoyDEK(realDEK []byte) ([]byte, error) {
+	blob, err := os.ReadFile(c.decoyKeyPath())
+	if err != nil {
+		return nil, err
+	}
+	return crypto.Decrypt(realDEK, blob)
+}
+
+func (c *Contour) hasDecoyHolder() bool {
+	_, err := os.Stat(c.decoyKeyPath())
+	return err == nil
+}
+
+// cleanupDecoyFiles best-effort удаляет decoy-блобы и держатель (откат/чистка осиротевших).
+func (c *Contour) cleanupDecoyFiles() {
+	for _, p := range []string{c.decoyVaultPath(), c.decoyChatPath(), c.decoyLinksPath(), c.decoyWalletPath(), c.decoyKeyPath()} {
+		_ = os.Remove(p)
+	}
+}
+
+// cleanupAll best-effort сносит все файлы контура (откат неудавшейся Init).
+func (c *Contour) cleanupAll() {
+	_ = os.Remove(c.keystorePath())
+	_ = os.Remove(c.vaultPath())
+	_ = os.Remove(c.chatPath())
+	_ = os.Remove(c.linksPath())
+	_ = os.Remove(c.walletPath())
+	c.cleanupDecoyFiles()
 }
 
 // Outcome — итог разблокировки.
@@ -126,7 +228,7 @@ type Outcome int
 const (
 	Wrong  Outcome = iota // неверный пароль
 	Normal                // пароль входа
-	Duress                // duress: реальный контур уничтожен, возвращён пустой подменный
+	Duress                // duress: реальный контур уничтожен, открыт подставной (decoy или пустой)
 )
 
 // Session — разблокированный контур: DEK в защищённой памяти + открытые vault и чат.
@@ -136,13 +238,16 @@ type Session struct {
 	dek    *memguard.LockedBuffer
 	vlt    *vault.Vault
 	cht    *chat.Store
+	lnk    *links.Store
+	wlt    *wallet.Store
 	duress bool
 }
 
 // Unlock пытается разблокировать контур паролём.
-//   - Normal: открыт реальный vault.
-//   - Duress: реальный контур уничтожается (crypto-erase) и реинкарнируется ПУСТЫМ под тем
-//     же паролём; возвращается пустая, но рабочая сессия — наблюдатель не отличит от «тут пусто».
+//   - Normal: открыт реальный контур.
+//   - Duress: реальный контур уничтожается (crypto-erase); открывается ПОДСТАВНОЙ контур —
+//     засеянный decoy (формат v2) либо, для legacy-контуров v1, пустой. Наблюдатель видит
+//     рабочий контур, неотличимый от обычного входа.
 //   - Wrong: nil-сессия. Задержку/backoff накладывает вызывающий.
 //
 // password используется синхронно; после возврата вызывающий его затирает.
@@ -157,59 +262,211 @@ func (c *Contour) Unlock(password []byte) (*Session, Outcome, error) {
 	res, dek := ks.Unlock(password)
 	switch res {
 	case crypto.Normal:
-		buf := memguard.NewBufferFromBytes(dek) // dek затирается внутри
-		vlt, err := vault.Open(c.vaultPath(), buf.Bytes())
-		if err != nil {
-			buf.Destroy()
-			return nil, Wrong, err
-		}
-		cht, err := chat.OpenOrCreate(c.chatPath(), buf.Bytes())
-		if err != nil {
-			buf.Destroy()
-			return nil, Wrong, err
-		}
-		return &Session{c: c, ks: ks, dek: buf, vlt: vlt, cht: cht}, Normal, nil
-
+		return c.openNormal(ks, dek)
 	case crypto.Duress:
-		eraseErr := errors.Join(
-			ks.Destroy(),
-			crypto.SecureDelete(c.vaultPath()),
-			crypto.SecureDelete(c.chatPath()),
-		)
-		decoy := make([]byte, 32)
-		if _, err := rand.Read(decoy); err != nil {
-			return nil, Wrong, err
+		if dek != nil {
+			// v2: под duress вскрываем засеянный decoy (реальное — crypto-erase).
+			return c.reincarnateDecoy(ks, password, dek)
 		}
-		newDek, err := c.createFresh(password, decoy)
-		crypto.Zero(decoy)
-		if err != nil {
-			return nil, Wrong, errors.Join(eraseErr, err)
-		}
-		if eraseErr != nil {
-			crypto.Zero(newDek)
-			return nil, Wrong, fmt.Errorf("contour: duress erase incomplete: %w", eraseErr)
-		}
-		buf := memguard.NewBufferFromBytes(newDek)
-		newKs, err := crypto.Load(c.keystorePath())
-		if err != nil {
-			buf.Destroy()
-			return nil, Wrong, err
-		}
-		vlt, err := vault.Open(c.vaultPath(), buf.Bytes())
-		if err != nil {
-			buf.Destroy()
-			return nil, Wrong, err
-		}
-		cht, err := chat.Open(c.chatPath(), buf.Bytes())
-		if err != nil {
-			buf.Destroy()
-			return nil, Wrong, err
-		}
-		return &Session{c: c, ks: newKs, dek: buf, vlt: vlt, cht: cht, duress: true}, Duress, nil
-
+		// v1 (legacy): реинкарнируем ПУСТОЙ контур (историческое поведение).
+		return c.reincarnateEmpty(ks, password)
 	default:
 		return nil, Wrong, nil
 	}
+}
+
+// openNormal открывает реальные блобы под realDEK. realDEK передаётся из crypto.Unlock и
+// переносится в защищённый буфер (исходный срез затирается внутри memguard).
+func (c *Contour) openNormal(ks *crypto.Keystore, realDEK []byte) (*Session, Outcome, error) {
+	buf := memguard.NewBufferFromBytes(realDEK)
+	vlt, err := vault.Open(c.vaultPath(), buf.Bytes())
+	if err != nil {
+		buf.Destroy()
+		return nil, Wrong, err
+	}
+	cht, err := chat.OpenOrCreate(c.chatPath(), buf.Bytes())
+	if err != nil {
+		buf.Destroy()
+		return nil, Wrong, err
+	}
+	lnk, err := links.OpenOrCreate(c.linksPath(), buf.Bytes())
+	if err != nil {
+		buf.Destroy()
+		return nil, Wrong, err
+	}
+	wlt, err := wallet.OpenOrCreate(c.walletPath(), buf.Bytes())
+	if err != nil {
+		buf.Destroy()
+		return nil, Wrong, err
+	}
+	return &Session{c: c, ks: ks, dek: buf, vlt: vlt, cht: cht, lnk: lnk, wlt: wlt}, Normal, nil
+}
+
+// reincarnateDecoy (v2 duress): crypto-erase реального контура и вскрытие засеянного decoy под
+// decoy-DEK. Порядок fail-safe: keystore уничтожается ПЕРВЫМ — с этого момента realDEK
+// невосстановим и весь реальный ciphertext навсегда инертен, даже если следующий шаг прервётся.
+//
+// Инвариант: v2-keystore ⟹ decoy-блобы существуют (гарантируют Init и EnableDecoy). Если блоб
+// всё же отсутствует (повреждение), rename провалится — возвращаем Wrong (fail closed); реальные
+// данные к тому моменту уже уничтожены.
+func (c *Contour) reincarnateDecoy(ks *crypto.Keystore, password, decoyDEK []byte) (*Session, Outcome, error) {
+	// 1. crypto-erase реального контура.
+	eraseErr := errors.Join(
+		ks.Destroy(),
+		crypto.SecureDelete(c.vaultPath()),
+		crypto.SecureDelete(c.chatPath()),
+		crypto.SecureDelete(c.linksPath()),
+		crypto.SecureDelete(c.walletPath()),   // горячие ключи кошелька — под принуждение сжигаются
+		crypto.SecureDelete(c.decoyKeyPath()), // держатель под мёртвым realDEK — бесполезен
+	)
+	if eraseErr != nil {
+		crypto.Zero(decoyDEK)
+		return nil, Wrong, fmt.Errorf("contour: incomplete crypto-erase: %w", eraseErr)
+	}
+
+	// 2. Продвигаем decoy-блобы на место реальных: пост-duress раскладка неотличима от обычного
+	//    контура (никаких decoy-* имён на диске).
+	for _, mv := range [][2]string{
+		{c.decoyVaultPath(), c.vaultPath()},
+		{c.decoyChatPath(), c.chatPath()},
+		{c.decoyLinksPath(), c.linksPath()},
+		{c.decoyWalletPath(), c.walletPath()},
+	} {
+		if err := os.Rename(mv[0], mv[1]); err != nil {
+			crypto.Zero(decoyDEK)
+			return nil, Wrong, err
+		}
+	}
+
+	// 3. Новый keystore v1: login = duress-пароль, оборачивает ТОТ ЖЕ decoy-DEK; duress-слот —
+	//    случайный «мусор» (повторный duress ⇒ empty-erase). decoy теперь и есть контур.
+	throwaway := make([]byte, 32)
+	if _, err := rand.Read(throwaway); err != nil {
+		crypto.Zero(decoyDEK)
+		return nil, Wrong, err
+	}
+	newKs, err := crypto.CreateWithDEK(c.keystorePath(), password, throwaway, decoyDEK, c.Params)
+	crypto.Zero(throwaway)
+	if err != nil {
+		crypto.Zero(decoyDEK)
+		return nil, Wrong, err
+	}
+	if err := syncDirectory(c.Dir); err != nil {
+		crypto.Zero(decoyDEK)
+		return nil, Wrong, err
+	}
+
+	// 4. Открываем продвинутые блобы под decoy-DEK (исходный срез затирается внутри memguard).
+	buf := memguard.NewBufferFromBytes(decoyDEK)
+	vlt, err := vault.Open(c.vaultPath(), buf.Bytes())
+	if err != nil {
+		buf.Destroy()
+		return nil, Wrong, err
+	}
+	cht, err := chat.OpenOrCreate(c.chatPath(), buf.Bytes())
+	if err != nil {
+		buf.Destroy()
+		return nil, Wrong, err
+	}
+	lnk, err := links.OpenOrCreate(c.linksPath(), buf.Bytes())
+	if err != nil {
+		buf.Destroy()
+		return nil, Wrong, err
+	}
+	wlt, err := wallet.OpenOrCreate(c.walletPath(), buf.Bytes())
+	if err != nil {
+		buf.Destroy()
+		return nil, Wrong, err
+	}
+	return &Session{c: c, ks: newKs, dek: buf, vlt: vlt, cht: cht, lnk: lnk, wlt: wlt, duress: true}, Duress, nil
+}
+
+// reincarnateEmpty (v1 legacy duress): crypto-erase реального контура и реинкарнация ПУСТОГО
+// контура под тем же паролём. Историческое поведение для контуров, где decoy не включён.
+func (c *Contour) reincarnateEmpty(ks *crypto.Keystore, password []byte) (*Session, Outcome, error) {
+	eraseErr := errors.Join(
+		ks.Destroy(),
+		crypto.SecureDelete(c.vaultPath()),
+		crypto.SecureDelete(c.chatPath()),
+		crypto.SecureDelete(c.linksPath()),
+		crypto.SecureDelete(c.walletPath()),
+	)
+	// На случай осиротевших decoy-файлов (повреждённый v2) — вычистить, чтобы пустой контур не
+	// тащил чужой decoy.
+	c.cleanupDecoyFiles()
+	if eraseErr != nil {
+		return nil, Wrong, fmt.Errorf("contour: incomplete crypto-erase: %w", eraseErr)
+	}
+
+	stageDir, err := os.MkdirTemp(c.Dir, ".duress-*")
+	if err != nil {
+		return nil, Wrong, err
+	}
+	stage := &Contour{Dir: stageDir, Params: c.Params}
+	defer func() {
+		_ = crypto.SecureDelete(stage.keystorePath())
+		_ = os.RemoveAll(stageDir)
+	}()
+
+	throwaway := make([]byte, 32)
+	if _, err := rand.Read(throwaway); err != nil {
+		return nil, Wrong, err
+	}
+	_, newDek, err := crypto.Create(stage.keystorePath(), password, throwaway, c.Params)
+	crypto.Zero(throwaway)
+	if err != nil {
+		return nil, Wrong, err
+	}
+	buf := memguard.NewBufferFromBytes(newDek)
+	if err := stage.createRealBlobs(buf.Bytes()); err != nil {
+		buf.Destroy()
+		return nil, Wrong, err
+	}
+	for _, mv := range [][2]string{
+		{stage.vaultPath(), c.vaultPath()},
+		{stage.chatPath(), c.chatPath()},
+		{stage.linksPath(), c.linksPath()},
+		{stage.walletPath(), c.walletPath()},
+	} {
+		if err := os.Rename(mv[0], mv[1]); err != nil {
+			buf.Destroy()
+			return nil, Wrong, err
+		}
+	}
+	if err := os.Rename(stage.keystorePath(), c.keystorePath()); err != nil {
+		buf.Destroy()
+		return nil, Wrong, err
+	}
+	if err := syncDirectory(c.Dir); err != nil {
+		buf.Destroy()
+		return nil, Wrong, err
+	}
+	newKs, err := crypto.Load(c.keystorePath())
+	if err != nil {
+		buf.Destroy()
+		return nil, Wrong, err
+	}
+	vlt, err := vault.Open(c.vaultPath(), buf.Bytes())
+	if err != nil {
+		buf.Destroy()
+		return nil, Wrong, err
+	}
+	cht, err := chat.OpenOrCreate(c.chatPath(), buf.Bytes())
+	if err != nil {
+		buf.Destroy()
+		return nil, Wrong, err
+	}
+	lnk, err := links.OpenOrCreate(c.linksPath(), buf.Bytes())
+	if err != nil {
+		buf.Destroy()
+		return nil, Wrong, err
+	}
+	wlt, err := wallet.OpenOrCreate(c.walletPath(), buf.Bytes())
+	if err != nil {
+		buf.Destroy()
+		return nil, Wrong, err
+	}
+	return &Session{c: c, ks: newKs, dek: buf, vlt: vlt, cht: cht, lnk: lnk, wlt: wlt, duress: true}, Duress, nil
 }
 
 // Vault возвращает открытый vault сессии.
@@ -218,8 +475,32 @@ func (s *Session) Vault() *vault.Vault { return s.vlt }
 // Chat возвращает открытое хранилище чата сессии.
 func (s *Session) Chat() *chat.Store { return s.cht }
 
+// Links возвращает открытое хранилище ссылок сессии.
+func (s *Session) Links() *links.Store { return s.lnk }
+
+// Wallet возвращает открытое хранилище кошельков сессии.
+func (s *Session) Wallet() *wallet.Store { return s.wlt }
+
 // IsDuress сообщает, является ли сессия подменной (открыта duress-паролём).
 func (s *Session) IsDuress() bool { return s.duress }
+
+// VerifyLoginPassword проверяет, что pw — это пароль, которым открыта текущая сессия (для re-auth
+// перед показом сид-фразы кошелька — master-ключа к средствам). Сверяется со слотом keystore без
+// side-effect'ов: НИКОГДА не запускает crypto-erase (в отличие от Unlock) — ввод duress-пароля
+// здесь просто вернёт false, данные не трогаются. pw используется синхронно; вызывающий затирает.
+func (s *Session) VerifyLoginPassword(pw []byte) bool {
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
+	res, dek := s.ks.Unlock(pw)
+	if dek != nil {
+		crypto.Zero(dek)
+	}
+	// Normal ⇒ pw открыл login-слот (= пароль текущей сессии). Duress/Wrong ⇒ отказ.
+	return res == crypto.Normal
+}
+
+// HasDecoy сообщает, включён ли для контура подставной decoy (формат keystore v2).
+func (s *Session) HasDecoy() bool { return s.ks.HasDecoy() }
 
 // ChangeLoginPassword меняет пароль входа (данные не затрагиваются).
 func (s *Session) ChangeLoginPassword(newPw []byte) error {
@@ -228,11 +509,134 @@ func (s *Session) ChangeLoginPassword(newPw []byte) error {
 	return s.ks.ChangeLoginPassword(s.dek.Bytes(), newPw)
 }
 
-// SetDuressPassword меняет duress-пароль.
+// SetDuressPassword меняет duress-пароль. Для decoy-контура (v2) СОХРАНЯЕТ засеянный decoy:
+// извлекает decoy-DEK из держателя (под реальным DEK) и переобёртывает им duress-слот под новым
+// паролём — иначе смена duress-пароля осиротила бы decoy. Для legacy-контура (v1) — прежнее
+// поведение (мёртвый маркер, empty-erase).
 func (s *Session) SetDuressPassword(newPw []byte) error {
 	s.c.mu.Lock()
 	defer s.c.mu.Unlock()
+	if s.ks.HasDecoy() {
+		decoyDEK, err := s.c.readDecoyDEK(s.dek.Bytes())
+		if err != nil {
+			return err
+		}
+		defer crypto.Zero(decoyDEK)
+		return s.ks.SetDecoySlot(decoyDEK, newPw)
+	}
 	return s.ks.SetDuressPassword(newPw)
+}
+
+// EnableDecoy включает подставной контур для legacy-контура (v1): генерирует decoy-DEK,
+// материализует пустые decoy-блобы и держатель, затем переводит keystore в v2 (SetDecoySlot).
+// duressPw передаётся владельцем в аутентифицированной обычной сессии как параметр деривации KEK
+// (через Unlock не проходит — crypto-erase не запускается). Порядок: сперва файлы на диске, в
+// самом конце — флип keystore в v2, чтобы прерывание не оставило v2 без decoy-блобов.
+func (s *Session) EnableDecoy(duressPw []byte) error {
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
+	if s.duress {
+		return ErrDecoyInDuress
+	}
+	if s.ks.HasDecoy() {
+		return ErrDecoyExists
+	}
+	decoyDEK := make([]byte, 32)
+	if _, err := rand.Read(decoyDEK); err != nil {
+		return err
+	}
+	defer crypto.Zero(decoyDEK)
+
+	if err := s.c.createDecoyBlobs(decoyDEK); err != nil {
+		s.c.cleanupDecoyFiles()
+		return err
+	}
+	if err := s.c.writeDecoyHolder(s.dek.Bytes(), decoyDEK); err != nil {
+		s.c.cleanupDecoyFiles()
+		return err
+	}
+	if err := s.ks.SetDecoySlot(decoyDEK, duressPw); err != nil {
+		s.c.cleanupDecoyFiles()
+		return err // в т.ч. ErrSamePassword (duress совпал бы с паролём входа)
+	}
+	return nil
+}
+
+// DecoyView — открытые decoy-хранилища под decoy-DEK для КУРИРОВАНИЯ подставного контура из
+// обычной (не-duress) сессии. decoy-DEK берётся из держателя decoy.key под реальным DEK и
+// держится в защищённой памяти до Close.
+type DecoyView struct {
+	dek *memguard.LockedBuffer
+	vlt *vault.Vault
+	cht *chat.Store
+	lnk *links.Store
+	wlt *wallet.Store
+}
+
+// Vault возвращает открытый decoy-vault.
+func (d *DecoyView) Vault() *vault.Vault { return d.vlt }
+
+// Chat возвращает открытое decoy-хранилище чата.
+func (d *DecoyView) Chat() *chat.Store { return d.cht }
+
+// Links возвращает открытое decoy-хранилище ссылок.
+func (d *DecoyView) Links() *links.Store { return d.lnk }
+
+// Wallet возвращает открытое decoy-хранилище кошельков.
+func (d *DecoyView) Wallet() *wallet.Store { return d.wlt }
+
+// Close затирает decoy-DEK и освобождает хранилища.
+func (d *DecoyView) Close() {
+	if d == nil {
+		return
+	}
+	if d.dek != nil {
+		d.dek.Destroy()
+		d.dek = nil
+	}
+	d.vlt = nil
+	d.cht = nil
+	d.lnk = nil
+	d.wlt = nil
+}
+
+// OpenDecoy открывает decoy-хранилища для наполнения/правки подставного контура. Доступно только
+// из обычной (не-duress) сессии контура с включённым decoy. Вызывающий обязан вызвать Close.
+func (s *Session) OpenDecoy() (*DecoyView, error) {
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
+	if s.duress {
+		return nil, ErrDecoyInDuress
+	}
+	if !s.ks.HasDecoy() || !s.c.hasDecoyHolder() {
+		return nil, ErrNoDecoy
+	}
+	decoyDEK, err := s.c.readDecoyDEK(s.dek.Bytes())
+	if err != nil {
+		return nil, err
+	}
+	buf := memguard.NewBufferFromBytes(decoyDEK) // decoyDEK затирается внутри
+	vlt, err := vault.Open(s.c.decoyVaultPath(), buf.Bytes())
+	if err != nil {
+		buf.Destroy()
+		return nil, err
+	}
+	cht, err := chat.OpenOrCreate(s.c.decoyChatPath(), buf.Bytes())
+	if err != nil {
+		buf.Destroy()
+		return nil, err
+	}
+	lnk, err := links.OpenOrCreate(s.c.decoyLinksPath(), buf.Bytes())
+	if err != nil {
+		buf.Destroy()
+		return nil, err
+	}
+	wlt, err := wallet.OpenOrCreate(s.c.decoyWalletPath(), buf.Bytes())
+	if err != nil {
+		buf.Destroy()
+		return nil, err
+	}
+	return &DecoyView{dek: buf, vlt: vlt, cht: cht, lnk: lnk, wlt: wlt}, nil
 }
 
 // Close затирает и освобождает секретный материал сессии.
@@ -246,4 +650,6 @@ func (s *Session) Close() {
 	}
 	s.vlt = nil
 	s.cht = nil
+	s.lnk = nil
+	s.wlt = nil
 }

@@ -6,16 +6,40 @@
 <dl class="fields">
   {{if .Rec.Username}}<dt>Логин</dt><dd>{{.Rec.Username}}</dd>{{end}}
   {{if .Rec.Host}}<dt>Хост/URL</dt><dd>{{.Rec.Host}}</dd>{{end}}
-  {{if .Rec.Tags}}<dt>Теги</dt><dd>{{range .Rec.Tags}}<a href="/vault?tag={{.}}" class="tag">{{.}}</a> {{end}}</dd>{{end}}
+  {{if .Rec.Tags}}<dt>Теги</dt><dd><form method="post" action="/vault/search" class="tagform"><input type="hidden" name="csrf" value="{{.CSRF}}">{{range .Rec.Tags}}<button type="submit" name="tag" value="{{.}}" class="tag">{{.}}</button> {{end}}</form></dd>{{end}}
   {{if .Rec.Notes}}<dt>Заметки</dt><dd>{{.Rec.Notes}}</dd>{{end}}
   {{if .Rec.NextDue}}<dt>Ротация</dt>
     <dd>каждые {{.Rec.RotationPeriodDays}} дн., следующая {{.Rec.NextDue}}
       {{if .Rec.Overdue}}<span class="warn">⚠ просрочена</span>{{end}}</dd>{{end}}
 </dl>
 
+{{if .Rec.IsTOTP}}
+<details class="secret-box">
+  <summary>Показать код 2FA</summary>
+  {{if .Rec.TOTPError}}
+    <p class="warn">⚠ {{.Rec.TOTPError}}</p>
+  {{else}}
+    <p class="totp-code">
+      <code id="totp-code">{{.Rec.TOTPCode}}</code>
+      {{/* Без JS кнопка бездействует — код выделяется/копируется вручную. */}}
+      <button type="button" class="btn ghost" data-copy-text="{{.Rec.TOTPCode}}">Копировать</button>
+    </p>
+    <p class="muted small">
+      действует ещё {{.Rec.TOTPRemaining}} c (до {{.Rec.TOTPValidUntil}}) ·
+      следующий <code class="muted">{{.Rec.TOTPNext}}</code>
+    </p>
+    <p class="muted small">Код считается на сервере на момент открытия — обновите страницу для нового.</p>
+  {{end}}
+</details>
+{{end}}
+
 <details class="secret-box">
   <summary>Показать секрет</summary>
-  <input class="secret" type="text" readonly value="{{.Rec.Secret}}">
+  <span class="field-with-btn">
+    <input id="secret" class="secret" type="text" readonly value="{{.Rec.Secret}}">
+    {{/* Без JS кнопка бездействует — секрет выделяется/копируется из readonly-поля вручную. */}}
+    <button type="button" class="btn ghost" data-copy="secret">Копировать</button>
+  </span>
 </details>
 
 {{if .Rec.History}}
@@ -32,7 +56,8 @@
 
   <form method="post" action="/vault/{{.Rec.ID}}/rotate" class="inline rotate" autocomplete="off">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <input type="text" name="secret" placeholder="новый секрет" required autocomplete="off">
+    <input id="rotate-secret" type="text" name="secret" placeholder="новый секрет" required autocomplete="off">
+    <button type="button" class="btn ghost" data-genpw="rotate-secret">Сгенерировать</button>
     <button type="submit">Ротировать</button>
   </form>
 

@@ -1,0 +1,39 @@
+---
+- name: Установить Tor
+  ansible.builtin.apt:
+    name: tor
+    state: present
+
+- name: Настроить onion service для XMPP (c2s + s2s)
+  ansible.builtin.blockinfile:
+    path: /etc/tor/torrc
+    marker: "# {mark} ANSIBLE MANAGED — xmpp onion service"
+    block: |
+      HiddenServiceDir /var/lib/tor/xmpp/
+      HiddenServicePort 5222 127.0.0.1:5222
+      HiddenServicePort 5269 127.0.0.1:5269
+  notify: Restart tor
+
+# Onion-адрес нужен уже сейчас (для конфига Prosody и регистрации),
+# поэтому перезапускаем Tor сразу, не дожидаясь общего flush_handlers.
+- name: Применить настройки Tor немедленно
+  ansible.builtin.meta: flush_handlers
+
+- name: Дождаться генерации onion-адреса
+  ansible.builtin.wait_for:
+    path: /var/lib/tor/xmpp/hostname
+    state: present
+    timeout: 60
+
+- name: Прочитать onion-адрес
+  ansible.builtin.slurp:
+    src: /var/lib/tor/xmpp/hostname
+  register: onion_hostname
+
+- name: Установить xmpp_domain = onion-адрес
+  ansible.builtin.set_fact:
+    xmpp_domain: "{{ (onion_hostname.content | b64decode) | trim }}"
+
+- name: Показать onion-адрес
+  ansible.builtin.debug:
+    msg: "Onion-адрес сервера: {{ xmpp_domain }}"

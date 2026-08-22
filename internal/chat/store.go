@@ -333,6 +333,67 @@ func (s *Store) Thread(account, peer string) []Message {
 	return out
 }
 
+// MessagesAfter возвращает сообщения треда (1:1 при room=false, комнаты при room=true) строго
+// ПОСЛЕ сообщения с afterID — по позиции в отсортированном по времени порядке. Если afterID пуст
+// или не найден (например, история подрезана на клиенте), возвращает весь хвост, но не более
+// последних limit (limit<=0 — без ограничения). Курсор по ID устойчивее курсора по времени
+// (одинаковые метки), а вызывающий дедуплицирует по ID, поэтому перекрытие безопасно.
+func (s *Store) MessagesAfter(account, peer string, room bool, afterID string, limit int) []Message {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []Message
+	for _, m := range s.messages {
+		if m.Room != room {
+			continue
+		}
+		if m.Account == account && strings.EqualFold(m.Peer, peer) {
+			out = append(out, m)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Time.Before(out[j].Time) })
+	if afterID != "" {
+		for i, m := range out {
+			if m.ID == afterID {
+				out = out[i+1:]
+				break
+			}
+		}
+	}
+	if limit > 0 && len(out) > limit {
+		out = out[len(out)-limit:]
+	}
+	return out
+}
+
+// Search возвращает сообщения учётки, тело/собеседник/ник которых содержат query (подстрока
+// без учёта регистра), отсортированные по УБЫВАНИЮ времени (свежие сверху — как результаты
+// поиска, а не как тред). Охватывает и 1:1, и групповые (Room) сообщения. Линейный проход под
+// s.mu — персональный масштаб, как Conversations. Пустой query → nil (обычный экран рисует web).
+//
+// Секретность: тела уже расшифрованы в RAM под DEK на время сессии — нового at-rest-раскрытия
+// нет. Запрос сюда приходит из web-слоя и не логируется.
+func (s *Store) Search(account, query string) []Message {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []Message
+	for _, m := range s.messages {
+		if m.Account != account {
+			continue
+		}
+		if strings.Contains(strings.ToLower(m.Body), q) ||
+			strings.Contains(strings.ToLower(m.Peer), q) ||
+			strings.Contains(strings.ToLower(m.Nick), q) {
+			out = append(out, m)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Time.After(out[j].Time) })
+	return out
+}
+
 // Conversations возвращает сводки диалогов 1:1 учётки, отсортированные по убыванию времени.
 // Групповые чаты сюда не входят — для них RoomConversations.
 func (s *Store) Conversations(account string) []Conversation {

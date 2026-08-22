@@ -1,0 +1,141 @@
+---
+# ---------------------------------------------------------------------------
+# 1. Базовая подготовка и харденинг
+# ---------------------------------------------------------------------------
+- name: Обновить apt-кэш и пакеты
+  ansible.builtin.apt:
+    update_cache: true
+    upgrade: dist
+    cache_valid_time: 3600
+
+- name: Установить базовые пакеты (firewall, автообновления, fail2ban)
+  ansible.builtin.apt:
+    name:
+      - ufw
+      - fail2ban
+      - unattended-upgrades
+    state: present
+
+- name: UFW — политики по умолчанию (всё входящее закрыто)
+  community.general.ufw:
+    direction: "{{ item.direction }}"
+    policy: "{{ item.policy }}"
+  loop:
+    - { direction: incoming, policy: deny }
+    - { direction: outgoing, policy: allow }
+
+- name: UFW — разрешить SSH
+  community.general.ufw:
+    rule: allow
+    port: "{{ ssh_port }}"
+    proto: tcp
+
+- name: UFW — включить
+  community.general.ufw:
+    state: enabled
+
+- name: fail2ban включён и запущен
+  ansible.builtin.systemd:
+    name: fail2ban
+    enabled: true
+    state: started
+
+# ---------------------------------------------------------------------------
+# 2. Установка Prosody из официального репозитория
+# ---------------------------------------------------------------------------
+- name: Установить extrepo (менеджер сторонних репозиториев)
+  ansible.builtin.apt:
+    name: extrepo
+    state: present
+
+- name: Включить репозиторий Prosody
+  ansible.builtin.command:
+    cmd: extrepo enable prosody
+    creates: /etc/apt/sources.list.d/extrepo_prosody.sources
+
+- name: Установить Prosody и драйвер SQLite
+  ansible.builtin.apt:
+    name:
+      - prosody
+      - lua-dbi-sqlite3
+    state: present
+    update_cache: true
+
+# ---------------------------------------------------------------------------
+# 3. Режим-специфичная настройка (получаем xmpp_domain)
+# ---------------------------------------------------------------------------
+- name: Настройка Tor onion service
+  ansible.builtin.include_tasks: tor.yml
+  when: xmpp_mode == "tor"
+
+- name: Настройка clearnet + Let's Encrypt
+  ansible.builtin.include_tasks: clearnet.yml
+  when: xmpp_mode == "clearnet"
+
+- name: Проверить, что домен определён
+  ansible.builtin.assert:
+    that:
+      - xmpp_domain | length > 0
+    fail_msg: "xmpp_domain не задан. Для clearnet укажите домен, для tor он заполняется автоматически."
+
+# ---------------------------------------------------------------------------
+# 4. Конфигурация Prosody
+# ---------------------------------------------------------------------------
+- name: Развернуть конфиг Prosody
+  ansible.builtin.template:
+    src: prosody.cfg.lua.j2
+    dest: /etc/prosody/prosody.cfg.lua
+    owner: root
+    group: prosody
+    mode: "0640"
+  notify: Restart prosody
+
+- name: Сгенерировать self-signed сертификат (режим tor)
+  ansible.builtin.command:
+    cmd: "prosodyctl cert generate {{ xmpp_domain }}"
+    creates: "/etc/prosody/certs/{{ xmpp_domain }}.crt"
+  when: xmpp_mode == "tor"
+  notify: Restart prosody
+
+- name: Права на каталог сертификатов
+  ansible.builtin.file:
+    path: /etc/prosody/certs
+    owner: root
+    group: prosody
+    mode: "0750"
+    recurse: true
+
+- name: Применить изменения (перезапуск сервисов)
+  ansible.builtin.meta: flush_handlers
+
+- name: Prosody включён и запущен
+  ansible.builtin.systemd:
+    name: prosody
+    enabled: true
+    state: started
+
+# ---------------------------------------------------------------------------
+# 5. Единственный пользователь
+# ---------------------------------------------------------------------------
+- name: Проверить наличие пароля
+  ansible.builtin.assert:
+    that:
+      - xmpp_password is defined
+      - xmpp_password | length > 0
+    fail_msg: "Задайте xmpp_password через ansible-vault или --extra-vars."
+
+- name: Зарегистрировать пользователя (идемпотентно)
+  ansible.builtin.command:
+    cmd: "prosodyctl register {{ xmpp_user }} {{ xmpp_domain }} {{ xmpp_password }}"
+  register: xmpp_register
+  changed_when: xmpp_register.rc == 0
+  failed_when:
+    - xmpp_register.rc != 0
+    - "'already exists' not in (xmpp_register.stderr + xmpp_register.stdout)"
+  no_log: true
+
+- name: Итог
+  ansible.builtin.debug:
+    msg: >-
+      XMPP-сервер готов. JID: {{ xmpp_user }}@{{ xmpp_domain }}
+      (режим: {{ xmpp_mode }}). Не забудьте включить OMEMO в клиенте.

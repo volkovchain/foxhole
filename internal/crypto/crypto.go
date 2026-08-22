@@ -25,6 +25,15 @@ var ErrDecrypt = errors.New("crypto: decryption failed")
 // Encrypt шифрует plaintext ключом key (32 байта) через XChaCha20-Poly1305.
 // Возвращает nonce(24) || ciphertext+tag(16). Nonce случайный на каждый вызов.
 func Encrypt(key, plaintext []byte) ([]byte, error) {
+	return EncryptAD(key, plaintext, nil)
+}
+
+// EncryptAD — как Encrypt, но дополнительно аутентифицирует associated data ad: ad не
+// шифруется и не входит в вывод, но охватывается тегом. При Decrypt вызывающий обязан
+// предъявить те же ad, иначе аутентификация провалится. Используется, чтобы связать
+// открытый заголовок формата (версия/KDF-параметры/salt) с телом (анти-downgrade,
+// tamper-evidence) — см. backup.go.
+func EncryptAD(key, plaintext, ad []byte) ([]byte, error) {
 	aead, err := chacha20poly1305.NewX(key)
 	if err != nil {
 		return nil, err
@@ -34,12 +43,18 @@ func Encrypt(key, plaintext []byte) ([]byte, error) {
 		return nil, err
 	}
 	// Seal дописывает ciphertext к nonce — итог самодостаточен для Decrypt.
-	return aead.Seal(nonce, nonce, plaintext, nil), nil
+	return aead.Seal(nonce, nonce, plaintext, ad), nil
 }
 
 // Decrypt расшифровывает blob (формат Encrypt) ключом key. При неверном ключе или
 // повреждении возвращает ErrDecrypt.
 func Decrypt(key, blob []byte) ([]byte, error) {
+	return DecryptAD(key, blob, nil)
+}
+
+// DecryptAD — как Decrypt, но проверяет тег с учётом associated data ad (должны совпадать
+// с переданными в EncryptAD). Неверный ключ, повреждение или несовпадение ad → ErrDecrypt.
+func DecryptAD(key, blob, ad []byte) ([]byte, error) {
 	aead, err := chacha20poly1305.NewX(key)
 	if err != nil {
 		return nil, err
@@ -49,7 +64,7 @@ func Decrypt(key, blob []byte) ([]byte, error) {
 	}
 	nonce := blob[:chacha20poly1305.NonceSizeX]
 	ct := blob[chacha20poly1305.NonceSizeX:]
-	pt, err := aead.Open(nil, nonce, ct, nil)
+	pt, err := aead.Open(nil, nonce, ct, ad)
 	if err != nil {
 		return nil, ErrDecrypt
 	}

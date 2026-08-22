@@ -1,11 +1,10 @@
-{{define "title"}}{{.Room}}{{end}}
-{{define "head"}}<meta http-equiv="refresh" content="15">{{end}}
-{{define "content"}}
-<p class="crumb">
-  <a href="/chat">← Чат</a> · <strong>{{.Room}}</strong>
+{{define "roomPane"}}
+<div class="pane-head">
+  <a href="/chat" class="back">← Список</a>
+  <strong class="pane-title">{{.Room}}</strong>
   {{if .RoomNick}}<span class="muted small">как {{.RoomNick}}</span>{{end}}
-  <a href="/chat/room?account={{.AccountID}}&amp;room={{.Room}}" class="muted small">↻ обновить</a>
-</p>
+  <a href="/chat?c={{.ConvToken}}" class="muted small">↻ обновить</a>
+</div>
 
 <div class="otr otr-off">
   <p><strong>👥 Групповой чат</strong>
@@ -39,16 +38,9 @@
   {{end}}
 </div>
 
-<div class="thread">
-  {{range .RoomThread}}
-    <div class="msg {{if .Out}}out{{else}}in{{end}}">
-      <span class="nick">{{if .Nick}}{{.Nick}}{{else}}?{{end}}</span>
-      <span class="body">{{.Body}}</span>
-      <span class="muted small time">{{.Time.Format "15:04"}}</span>
-    </div>
-  {{else}}
-    <p class="muted">Сообщений пока нет. Напишите первым.</p>
-  {{end}}
+<div class="thread" id="thread" data-kind="room" data-c="{{.ConvToken}}">
+  {{if .HistoryLimited}}<p class="muted small center">Показаны последние сообщения.</p>{{end}}
+  {{range .RoomThread}}{{template "roomMsgRow" .}}{{else}}<p class="muted thread-empty">Сообщений пока нет. Напишите первым.</p>{{end}}
 </div>
 
 <form method="post" action="/chat/room/send" class="compose" autocomplete="off">
@@ -58,5 +50,9 @@
   <input name="body" placeholder="Сообщение в комнату…" autofocus required>
   <button type="submit">Отправить</button>
 </form>
-<p class="muted small">Страница обновляется автоматически каждые 15 с. Текст в поле при автообновлении не сохраняется.</p>
+<noscript><p class="muted small">Страница обновляется автоматически каждые 15 с. Текст в поле при автообновлении не сохраняется. С включённым JavaScript сообщения появляются мгновенно, без перезагрузки.</p></noscript>
 {{end}}
+
+{{/* roomMsgRow — одна строка группового сообщения (с ником). Общий partial для полной страницы
+     и live-ответа (/chat/events, отправка через fetch). data-id — курсор и ключ дедупликации. */}}
+{{define "roomMsgRow"}}<div class="msg {{if .Out}}out{{else}}in{{end}}" data-id="{{.ID}}"><span class="nick">{{if .Nick}}{{.Nick}}{{else}}?{{end}}</span><span class="body">{{.Body}}</span><span class="muted small time">{{.Time.Format "15:04"}}</span></div>{{end}}

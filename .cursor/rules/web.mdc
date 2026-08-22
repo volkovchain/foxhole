@@ -6,7 +6,9 @@ alwaysApply: false
 
 # Web UI
 
-- UI остаётся без JavaScript; не ослабляй CSP `default-src 'none'`.
+- Auth-пути остаются без JavaScript и без `script-src`; внутри контура разрешён только self-hosted
+  `/app.js` под `script-src/connect-src 'self'`, без inline-кода и внешних origin.
+- Любое JS-поведение остаётся progressive enhancement: основные операции работают server-rendered.
 - State-changing операции — только POST под `requireAuth` и с CSRF token.
 - Сохраняй `no-store`, safe cookie attributes, idle-lock и constant-time token comparison.
 - Не рендери и не логируй секреты вне явно запрошенного authenticated view.

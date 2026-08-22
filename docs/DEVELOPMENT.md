@@ -24,6 +24,8 @@
 | Unlock, пароль или duress | `internal/contour/contour.go` | `internal/crypto/keystore.go`, contour + crypto negative tests |
 | Формат/шифрование файлов | `internal/crypto` | `vault`, `chat.Store`, миграция и `docs/04-crypto-design.md` |
 | Vault record/ротация | `internal/vault` | CLI handlers, web handlers/templates, reminder |
+| Закладки | `internal/links` | web handlers/templates, URL validation и encrypted-store tests |
+| BTC/XMR wallet | `internal/wallet` | daemon flags, web confirmation/re-auth, node backend и Tor-only deployment |
 | Сессия, auth или HTTP route | `internal/web/server.go` | handler, template, CSRF/CSP/session tests |
 | 1:1 chat | `internal/chat/engine.go` | store, `secure.go`, OTR wrapper, web thread UI |
 | Roster/presence | `internal/chat/roster.go` | XMPP roster callbacks, OTR delegation, web chat UI |
@@ -122,8 +124,9 @@ HTTP-регрессии лучше воспроизводить через `http
 curl -I http://127.0.0.1:8765/
 ```
 
-В ответе должны сохраниться строгий CSP, `Cache-Control: no-store`, `X-Frame-Options: DENY` и
-`X-Content-Type-Options: nosniff`.
+В ответе должны сохраниться path-aware CSP, `Cache-Control: no-store`, `X-Frame-Options: DENY` и
+`X-Content-Type-Options: nosniff`: auth-пути не допускают scripts, а авторизованные страницы —
+только self-hosted `/app.js` без inline и внешних origin.
 
 ## Живая XMPP-интеграция
 

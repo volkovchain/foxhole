@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"foxhole/internal/crypto"
+	"foxhole/internal/links"
 	"foxhole/internal/vault"
 )
 
@@ -115,6 +116,106 @@ func TestUnlockDuressReincarnates(t *testing.T) {
 		t.Fatalf("повторный вход duress-паролём: outcome=%v err=%v", outcome, err)
 	}
 	again.Close()
+}
+
+func TestInitCreatesLinks(t *testing.T) {
+	c := newContour(t)
+	if err := c.Init([]byte("login"), []byte("duress")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(c.Dir, "links.dat")); err != nil {
+		t.Fatalf("Init не создал links.dat: %v", err)
+	}
+	s, _, err := c.Unlock([]byte("login"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Links().Add(links.Link{Title: "Onion", URL: "https://x.onion"}); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	// ссылка персистит между сессиями
+	s2, _, err := c.Unlock([]byte("login"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(s2.Links().List()); n != 1 {
+		t.Fatalf("после повторного входа ссылок = %d, ожидалась 1", n)
+	}
+	s2.Close()
+}
+
+// TestUnlockMigratesLinks: контур без links.dat (созданный до появления раздела) открывается
+// без ошибок — OpenOrCreate создаёт пустое хранилище.
+func TestUnlockMigratesLinks(t *testing.T) {
+	c := newContour(t)
+	if err := c.Init([]byte("login"), []byte("duress")); err != nil {
+		t.Fatal(err)
+	}
+	// эмулируем старый контур: удаляем links.dat
+	if err := os.Remove(filepath.Join(c.Dir, "links.dat")); err != nil {
+		t.Fatal(err)
+	}
+	s, outcome, err := c.Unlock([]byte("login"))
+	if err != nil || outcome != Normal {
+		t.Fatalf("Unlock старого контура: outcome=%v err=%v", outcome, err)
+	}
+	if n := len(s.Links().List()); n != 0 {
+		t.Fatalf("мигрированное хранилище не пусто: %d", n)
+	}
+	s.Close()
+	if _, err := os.Stat(filepath.Join(c.Dir, "links.dat")); err != nil {
+		t.Fatalf("links.dat не восстановлен при миграции: %v", err)
+	}
+}
+
+// TestDuressErasesLinks — негативный тест anti-coercion: duress-вход обязан уничтожить links.dat
+// вместе с сейфом и чатом. Если забыть SecureDelete(linksPath) — ссылки переживут crypto-erase.
+func TestDuressErasesLinks(t *testing.T) {
+	c := newContour(t)
+	if err := c.Init([]byte("login"), []byte("duress")); err != nil {
+		t.Fatal(err)
+	}
+	// положим реальную ссылку
+	s, _, err := c.Unlock([]byte("login"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Links().Add(links.Link{Title: "Secret bookmark", URL: "https://secret.onion"}); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	// снимок зашифрованного блоба до duress
+	linksFile := filepath.Join(c.Dir, "links.dat")
+	before, err := os.ReadFile(linksFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// duress: реальный контур уничтожается, links реинкарнируется пустым
+	ds, outcome, err := c.Unlock([]byte("duress"))
+	if err != nil || outcome != Duress {
+		t.Fatalf("Unlock(duress): outcome=%v err=%v", outcome, err)
+	}
+	if n := len(ds.Links().List()); n != 0 {
+		t.Fatalf("подменные ссылки не пусты: %d записей", n)
+	}
+	ds.Close()
+
+	// новый links.dat не должен совпадать со старым блобом (старый DEK уничтожен)
+	after, err := os.ReadFile(linksFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) == string(after) {
+		t.Fatal("links.dat не перезаписан под duress — ссылки пережили crypto-erase")
+	}
+	// старый пароль входа больше не открывает реальные ссылки (реальный контур уничтожен)
+	if _, outcome, _ := c.Unlock([]byte("login")); outcome != Wrong {
+		t.Fatalf("после duress старый login: outcome=%v, want Wrong", outcome)
+	}
 }
 
 func TestChangeLoginPasswordViaSession(t *testing.T) {
