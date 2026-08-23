@@ -37,8 +37,11 @@ func (x *XMRService) Start() error {
 	if err != nil {
 		return err
 	}
+	if err := x.rpc.OpenWallet(xw.WalletFile, xw.WalletPass); err != nil {
+		return err
+	}
 	x.net = xw.Network
-	return x.rpc.OpenWallet(xw.WalletFile, xw.WalletPass)
+	return nil
 }
 
 // Stop закрывает кошелёк на ноде (ключи выгружаются из процесса wallet-rpc).
