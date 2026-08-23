@@ -44,13 +44,15 @@ type NeutrinoConfig struct {
 }
 
 type neutrinoChain struct {
-	cfg     NeutrinoConfig
-	params  *chaincfg.Params
-	cs      *neutrino.ChainService
-	db      walletdb.DB
-	rescan  *neutrino.Rescan
-	quit    chan struct{}
-	started bool
+	cfg      NeutrinoConfig
+	params   *chaincfg.Params
+	cs       *neutrino.ChainService
+	db       walletdb.DB
+	rescan   *neutrino.Rescan
+	quit     chan struct{}
+	started  bool
+	stopOnce sync.Once
+	stopErr  error
 
 	mu         sync.Mutex
 	scripts    map[string]struct{}    // hex(pkScript) отслеживаемых адресов
@@ -148,34 +150,48 @@ func (n *neutrinoChain) Start() error {
 }
 
 func (n *neutrinoChain) Stop() error {
-	close(n.quit)
-	var err error
-	if n.cs != nil {
-		err = n.cs.Stop()
-	}
-	if n.db != nil {
-		_ = n.db.Close()
-	}
-	return err
+	n.stopOnce.Do(func() {
+		close(n.quit)
+		if n.cs != nil {
+			n.stopErr = n.cs.Stop()
+		}
+		if n.db != nil {
+			_ = n.db.Close()
+		}
+	})
+	return n.stopErr
 }
 
 // Watch регистрирует адреса. До Start — накапливает; после — обновляет активный rescan.
 func (n *neutrinoChain) Watch(addrs []string) error {
-	var decoded []btcutil.Address
-	n.mu.Lock()
+	type candidate struct {
+		address btcutil.Address
+		script  string
+	}
+	candidates := make([]candidate, 0, len(addrs))
 	for _, a := range addrs {
 		ad, err := btcutil.DecodeAddress(a, n.params)
 		if err != nil {
-			n.mu.Unlock()
 			return fmt.Errorf("btc/neutrino: адрес %q: %w", a, err)
+		}
+		if !ad.IsForNet(n.params) {
+			return fmt.Errorf("btc/neutrino: адрес %q не для сети %s", a, n.cfg.Network)
 		}
 		script, err := txscript.PayToAddrScript(ad)
 		if err != nil {
-			n.mu.Unlock()
 			return err
 		}
-		n.scripts[hex.EncodeToString(script)] = struct{}{}
-		decoded = append(decoded, ad)
+		candidates = append(candidates, candidate{address: ad, script: hex.EncodeToString(script)})
+	}
+
+	n.mu.Lock()
+	decoded := make([]btcutil.Address, 0, len(candidates))
+	for _, c := range candidates {
+		if _, exists := n.scripts[c.script]; exists {
+			continue
+		}
+		n.scripts[c.script] = struct{}{}
+		decoded = append(decoded, c.address)
 	}
 	running := n.started
 	if !running {

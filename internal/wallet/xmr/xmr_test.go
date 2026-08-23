@@ -2,6 +2,7 @@ package xmr
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -38,10 +39,16 @@ func TestFormatParseXMR(t *testing.T) {
 }
 
 func TestParseXMRErrors(t *testing.T) {
-	for _, s := range []string{"", "0", "0.0", "-1", "abc", "1.0000000000001" /*13 знаков*/} {
+	for _, s := range []string{
+		"", "0", "0.0", "-1", "abc", "1.0000000000001", // 13 знаков
+		"1.nope", "18446744073709551615.999999999999",
+	} {
 		if _, err := ParseXMR(s); err == nil {
 			t.Errorf("ParseXMR(%q) должно быть ошибкой", s)
 		}
+	}
+	if got := FormatXMR(math.MaxUint64); got != "18446744.073709551615" {
+		t.Fatalf("FormatXMR(MaxUint64)=%q", got)
 	}
 }
 
@@ -208,4 +215,190 @@ func TestDigestAuth(t *testing.T) {
 	if !authenticated {
 		t.Fatal("сервер не подтвердил корректный digest-ответ")
 	}
+}
+
+func TestTypedRPCMethodsAndParameters(t *testing.T) {
+	type call struct {
+		method string
+		params json.RawMessage
+	}
+	var calls []call
+	srv := mockRPC(t, func(method string, params json.RawMessage) any {
+		calls = append(calls, call{method: method, params: append(json.RawMessage(nil), params...)})
+		switch method {
+		case "query_key":
+			return map[string]any{"key": "seed words"}
+		case "get_address", "create_address":
+			return map[string]any{"address": "5Address"}
+		case "validate_address":
+			return map[string]any{"valid": true}
+		default:
+			return map[string]any{}
+		}
+	})
+	c := clientFor(srv)
+
+	if err := c.CreateWallet("wallet", "pass", ""); err != nil {
+		t.Fatal(err)
+	}
+	if key, err := c.QueryKey("mnemonic"); err != nil || key != "seed words" {
+		t.Fatalf("QueryKey=%q err=%v", key, err)
+	}
+	if err := c.CloseWallet(); err != nil {
+		t.Fatal(err)
+	}
+	if addr, err := c.GetAddress(); err != nil || addr != "5Address" {
+		t.Fatalf("GetAddress=%q err=%v", addr, err)
+	}
+	if addr, err := c.CreateAddress("fresh"); err != nil || addr != "5Address" {
+		t.Fatalf("CreateAddress=%q err=%v", addr, err)
+	}
+	if valid, err := c.ValidateAddress("5Address"); err != nil || !valid {
+		t.Fatalf("ValidateAddress=%v err=%v", valid, err)
+	}
+
+	wantMethods := []string{"create_wallet", "query_key", "close_wallet", "get_address", "create_address", "validate_address"}
+	if len(calls) != len(wantMethods) {
+		t.Fatalf("calls=%d, want %d", len(calls), len(wantMethods))
+	}
+	for i, want := range wantMethods {
+		if calls[i].method != want {
+			t.Fatalf("call[%d]=%q, want %q", i, calls[i].method, want)
+		}
+	}
+	var create struct {
+		Filename string `json:"filename"`
+		Password string `json:"password"`
+		Language string `json:"language"`
+	}
+	if err := json.Unmarshal(calls[0].params, &create); err != nil {
+		t.Fatal(err)
+	}
+	if create.Filename != "wallet" || create.Password != "pass" || create.Language != "English" {
+		t.Fatalf("create_wallet params=%+v", create)
+	}
+	var subaddress struct {
+		AccountIndex uint   `json:"account_index"`
+		Label        string `json:"label"`
+	}
+	if err := json.Unmarshal(calls[4].params, &subaddress); err != nil {
+		t.Fatal(err)
+	}
+	if subaddress.AccountIndex != 0 || subaddress.Label != "fresh" {
+		t.Fatalf("create_address params=%+v", subaddress)
+	}
+}
+
+func TestRPCHTTPAndProtocolFailures(t *testing.T) {
+	tests := []struct {
+		name    string
+		handler http.Handler
+		want    string
+	}{
+		{
+			name: "non-200",
+			handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusTeapot)
+			}),
+			want: "HTTP 418",
+		},
+		{
+			name: "malformed envelope",
+			handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"result":`))
+			}),
+			want: "unexpected EOF",
+		},
+		{
+			name: "malformed result",
+			handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"result":"not-an-object"}`))
+			}),
+			want: "cannot unmarshal",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(tc.handler)
+			t.Cleanup(srv.Close)
+			_, err := clientFor(srv).GetBalance()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err=%v, want substring %q", err, tc.want)
+			}
+		})
+	}
+
+	t.Run("request construction", func(t *testing.T) {
+		_, err := NewClient("%", "", "").GetBalance()
+		if err == nil {
+			t.Fatal("некорректный endpoint принят")
+		}
+	})
+
+	t.Run("request marshal", func(t *testing.T) {
+		c := NewClient("127.0.0.1:1", "", "")
+		if err := c.call("bad", make(chan int), nil); err == nil {
+			t.Fatal("несериализуемые params приняты")
+		}
+	})
+}
+
+func TestDigestAuthFailuresAndLegacyChallenge(t *testing.T) {
+	t.Run("401 without credentials is not retried", func(t *testing.T) {
+		requests := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			requests++
+			w.Header().Set("WWW-Authenticate", `Digest realm="rpc", nonce="n", qop="auth"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		}))
+		t.Cleanup(srv.Close)
+		_, err := clientFor(srv).GetBalance()
+		if err == nil || !strings.Contains(err.Error(), "HTTP 401") {
+			t.Fatalf("err=%v, want HTTP 401", err)
+		}
+		if requests != 1 {
+			t.Fatalf("requests=%d, want 1", requests)
+		}
+	})
+
+	t.Run("unsupported challenge", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("WWW-Authenticate", `Basic realm="rpc"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		}))
+		t.Cleanup(srv.Close)
+		c := NewClient(strings.TrimPrefix(srv.URL, "http://"), "user", "pass")
+		_, err := c.GetBalance()
+		if err == nil || !strings.Contains(err.Error(), "неподдерживаемый") {
+			t.Fatalf("err=%v, want unsupported challenge", err)
+		}
+	})
+
+	t.Run("legacy no-qop with quoted comma", func(t *testing.T) {
+		requests := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests++
+			if requests == 1 {
+				w.Header().Set("WWW-Authenticate", `Digest realm="rpc,legacy", nonce="n", opaque="opaque-token"`)
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			auth := r.Header.Get("Authorization")
+			if !strings.Contains(auth, `realm="rpc,legacy"`) || !strings.Contains(auth, `opaque="opaque-token"`) {
+				t.Errorf("неполный legacy digest header: %s", auth)
+			}
+			if strings.Contains(auth, "qop=") || strings.Contains(auth, "cnonce=") {
+				t.Errorf("qop-поля добавлены в legacy challenge: %s", auth)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"balance": uint64(1), "unlocked_balance": uint64(1)}})
+		}))
+		t.Cleanup(srv.Close)
+		c := NewClient(strings.TrimPrefix(srv.URL, "http://"), "user", "pass")
+		if _, err := c.GetBalance(); err != nil {
+			t.Fatal(err)
+		}
+		if requests != 2 {
+			t.Fatalf("requests=%d, want 2", requests)
+		}
+	})
 }

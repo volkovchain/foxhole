@@ -55,6 +55,19 @@ func BuildSignedTx(p SendParams) (*BuiltTx, error) {
 	if p.AmountSat <= 0 {
 		return nil, errors.New("btc: сумма должна быть положительной")
 	}
+	seenOutpoints := make(map[wire.OutPoint]struct{}, len(p.UTXOs))
+	for i, u := range p.UTXOs {
+		if u.Value <= 0 {
+			return nil, fmt.Errorf("btc: UTXO %d имеет неположительную стоимость", i)
+		}
+		if len(u.PkScript) == 0 {
+			return nil, fmt.Errorf("btc: UTXO %d не содержит pkScript", i)
+		}
+		if _, duplicate := seenOutpoints[u.OutPoint]; duplicate {
+			return nil, fmt.Errorf("btc: дублированный UTXO %s", u.OutPoint)
+		}
+		seenOutpoints[u.OutPoint] = struct{}{}
+	}
 	params, err := p.Network.params()
 	if err != nil {
 		return nil, err

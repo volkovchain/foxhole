@@ -79,11 +79,11 @@ func Open(path string, dek []byte) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer crypto.Zero(plain)
 	var fm fileModel
 	if err := json.Unmarshal(plain, &fm); err != nil {
 		return nil, err
 	}
-	crypto.Zero(plain)
 	return &Store{path: path, dek: dek, btc: fm.BTC, xmr: fm.XMR}, nil
 }
 
@@ -140,9 +140,14 @@ func (s *Store) BTC() (BTCWallet, error) {
 func (s *Store) SetBTC(w BTCWallet) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	previous := s.btc
 	cp := w
 	s.btc = &cp
-	return s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		s.btc = previous
+		return err
+	}
+	return nil
 }
 
 // --- XMR ---
@@ -168,7 +173,12 @@ func (s *Store) XMR() (XMRWallet, error) {
 func (s *Store) SetXMR(w XMRWallet) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	previous := s.xmr
 	cp := w
 	s.xmr = &cp
-	return s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		s.xmr = previous
+		return err
+	}
+	return nil
 }
