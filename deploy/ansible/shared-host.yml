@@ -67,6 +67,7 @@
         follow_redirects: none
         status_code: [200, 302, 303]
         return_content: false
+      check_mode: false
       register: foxhole_shared_http
       retries: 10
       delay: 2
@@ -83,6 +84,7 @@
 
     - name: Проверить отсутствие swap
       ansible.builtin.command: swapon --show --noheadings
+      check_mode: false
       register: foxhole_shared_swap
       changed_when: false
       failed_when: foxhole_shared_swap.stdout | trim | length > 0
