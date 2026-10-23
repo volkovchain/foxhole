@@ -1,0 +1,53 @@
+---
+- name: Приватный Jabber для Foxhole и приглашённых
+  hosts: foxhole
+  become: true
+  gather_facts: true
+  pre_tasks:
+    - name: Проверить согласованную схему установки
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['distribution'] == 'Ubuntu'
+          - ansible_facts['architecture'] == 'x86_64'
+          - jabber_onion_enabled | bool
+          - jabber_secrets is defined
+          - jabber_owner is match('^[a-z0-9_-]+$')
+
+    - name: Подготовить каталоги Tor для отдельного Jabber onion
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: "{{ tor_user }}"
+        group: "{{ tor_user }}"
+        mode: "0700"
+      loop:
+        - "{{ jabber_onion_hs_dir }}"
+        - "{{ jabber_onion_hs_dir }}/authorized_clients"
+        - /var/lib/tor/onion_auth
+
+    - name: Восстановить заданную onion-идентичность Jabber
+      ansible.builtin.copy:
+        src: "{{ jabber_onion_keys_source_dir }}/{{ item }}"
+        dest: "{{ jabber_onion_hs_dir }}/{{ item }}"
+        owner: "{{ tor_user }}"
+        group: "{{ tor_user }}"
+        mode: "0600"
+      loop: [hs_ed25519_public_key, hs_ed25519_secret_key]
+      when: jabber_onion_keys_source_dir | default('') | length > 0
+      no_log: true
+      notify: Restart tor
+
+    - name: Разрешить отдельные Tor-ключи владельца и демона Foxhole
+      ansible.builtin.copy:
+        dest: "{{ jabber_onion_hs_dir }}/authorized_clients/{{ item }}.auth"
+        content: "descriptor:x25519:{{ jabber_secrets[item + '_tor_public'] }}\n"
+        owner: "{{ tor_user }}"
+        group: "{{ tor_user }}"
+        mode: "0600"
+      loop: [owner, service]
+      no_log: true
+      notify: Restart tor
+
+  roles:
+    - role: tor_onion
+    - role: jabber

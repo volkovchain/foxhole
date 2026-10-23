@@ -1,0 +1,65 @@
+# {{ ansible_managed }}
+hosts:
+  - {{ jabber_domain }}
+loglevel: warning
+hide_sensitive_log_data: true
+auth_method: internal
+auth_password_format: scram
+auth_scram_hash: sha256
+certfiles:
+  - /opt/ejabberd/conf/server.pem
+acme:
+  auto: false
+listen:
+  - port: {{ jabber_port }}
+    ip: 127.0.0.1
+    module: ejabberd_c2s
+    starttls_required: true
+    max_stanza_size: 262144
+    shaper: c2s_shaper
+    access: c2s
+# Никаких s2s listener или исходящих соединений к другим серверам.
+s2s_access: none
+acl:
+  local:
+    user_regexp: ""
+access_rules:
+  c2s:
+    allow: all
+  local:
+    allow: local
+api_permissions:
+  console:
+    from: ejabberd_ctl
+    who: all
+    what: "*"
+shaper:
+  normal: 10000
+shaper_rules:
+  c2s_shaper: normal
+  max_user_sessions: 5
+modules:
+  mod_disco: {}
+  mod_roster:
+    versioning: true
+  mod_ping: {}
+  mod_privacy: {}
+  mod_blocking: {}
+  mod_carboncopy: {}
+  mod_muc:
+    hosts: ["conference.@HOST@"]
+    access: local
+    access_create: local
+    access_persistent: none
+    access_mam: none
+    history_size: 0
+    default_room_options:
+      persistent: false
+      public: false
+      public_list: false
+      logging: false
+      mam: false
+  mod_muc_admin: {}
+# mod_mam, mod_offline, mod_muc_log, mod_register, BOSH, WebSocket,
+# HTTP API, файлообмен и федерация намеренно отсутствуют.
+

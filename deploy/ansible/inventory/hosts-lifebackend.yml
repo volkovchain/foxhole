@@ -1,0 +1,24 @@
+---
+all:
+  hosts:
+    foxhole:
+      ansible_host: 85.137.95.114
+      ansible_user: lifebackend
+      ansible_port: 22
+      ansible_python_interpreter: /usr/bin/python3
+      # Здесь уже работают nginx, landing, learning-runner и PostgreSQL.
+      # Использовать shared-host.yml, а не site.yml с глобальным firewall.
+      ssh_onion_enabled: false
+      lockdown_clearnet_ssh: false
+      # Владелец явно разрешил установку без LUKS 2026-10-23.
+      require_luks: false
+      # Проверено на сервере: setup/login/CRUD/restart/logout, без AppArmor DENIED.
+      foxholed_apparmor_enforce: true
+      jabber_onion_enabled: true
+      jabber_onion_hs_dir: /var/lib/tor/foxhole-xmpp-jab
+      jabber_onion_keys_source_dir: "{{ lookup('env', 'HOME') }}/onion-keys/jabo65eqsz7ft7dbwwo5jjkbi6ytwytfe7xfc3idjutsxlv2ylcm42qd.onion"
+      jabber_owner: fox
+      jabber_port: 5222
+      foxhole_xmpp_ca_file: /etc/foxhole/jabber-ca.pem
+      controller_out_dir: "{{ playbook_dir }}/out/lifebackend"
+      onion_keys_source_dir: "{{ lookup('env', 'HOME') }}/onion-keys/myshiftgg43ckmg2szoutdr5t3lyr7zf7bnjns427lzxn4rrybssusid.onion"

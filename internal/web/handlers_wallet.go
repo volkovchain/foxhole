@@ -11,6 +11,7 @@ import (
 
 	"foxhole/internal/contour"
 	"foxhole/internal/crypto"
+	"foxhole/internal/organize"
 	"foxhole/internal/wallet"
 	"foxhole/internal/wallet/btc"
 
@@ -20,6 +21,8 @@ import (
 // walletView — общая модель раздела «Кошелёк». Page выбирает, что рендерит шаблон:
 // "overview" — список кошельков; "btc"/"xmr" — детальная страница/поток создания одного кошелька.
 type walletView struct {
+	ShowBTC    bool
+	ShowXMR    bool
 	Page       string // overview | btc | xmr
 	BTCSummary walletSummary
 	XMRSummary walletSummary
@@ -29,6 +32,8 @@ type walletView struct {
 
 // walletSummary — строка обзора одного кошелька.
 type walletSummary struct {
+	GroupID    string
+	Tags       []string
 	Configured bool
 	Available  bool // применимо к XMR: задан ли monero-wallet-rpc
 	Network    string
@@ -76,6 +81,7 @@ type txnRow struct {
 }
 
 const satPerBTC int64 = 100_000_000
+const maxBTCSupplySat int64 = 21_000_000 * satPerBTC
 
 // formatBTC форматирует сумму в сатоши как строку BTC с 8 знаками, целочисленно (без float).
 func formatBTC(sat int64) string {
@@ -154,8 +160,16 @@ func (s *Server) startWalletLocked() {
 // handleWalletOverview — список кошельков (BTC, XMR) со сводкой; ссылки на детали/создание.
 func (s *Server) handleWalletOverview(w http.ResponseWriter, r *http.Request) {
 	s.withSession(w, r, func(sess *contour.Session, csrf string) {
+		group, tags := filterValues(r)
+		groups := sess.Vault().Groups()
+		bl, xl := sess.Wallet().Labels("btc"), sess.Wallet().Labels("xmr")
 		wv := &walletView{Page: "overview", BTCSummary: s.btcSummaryLocked(sess), XMRSummary: s.xmrSummaryLocked(sess)}
-		s.renderWallet(w, csrf, wv, "", "")
+		wv.XMRSummary.Configured = sess.Wallet().HasXMR()
+		wv.BTCSummary.GroupID, wv.BTCSummary.Tags = organize.EffectiveGroup(groups, bl.GroupID), bl.Tags
+		wv.XMRSummary.GroupID, wv.XMRSummary.Tags = organize.EffectiveGroup(groups, xl.GroupID), xl.Tags
+		wv.ShowBTC = (wv.BTCSummary.Configured || (group == "" && len(tags) == 0)) && organize.Match(groups, bl, group, tags)
+		wv.ShowXMR = (sess.Wallet().HasXMR() || (group == "" && len(tags) == 0)) && organize.Match(groups, xl, group, tags)
+		s.organizationHTML(w, sess, "wallet", viewData{Authed: true, CSRF: csrf, Wallet: wv, FilterGroup: group, FilterTags: tags, FilterAction: "/wallet/search", FilterReset: "/wallet"})
 	})
 }
 
@@ -408,6 +422,9 @@ func parseBTCAmount(s string) (int64, error) {
 			return 0, errors.New("неверная дробная часть суммы")
 		}
 	}
+	if w > (maxBTCSupplySat-f)/satPerBTC {
+		return 0, errors.New("сумма превышает максимально возможный объём BTC")
+	}
 	sat := w*satPerBTC + f
 	if sat <= 0 {
 		return 0, errors.New("сумма должна быть положительной")
@@ -417,9 +434,15 @@ func parseBTCAmount(s string) (int64, error) {
 
 // feeRatePerKB читает комиссию из формы (сатоши/вбайт, по умолчанию 2) и переводит в сатоши/кБ.
 func feeRatePerKB(form string) int64 {
-	vb := int64(atoiOr(form, 2))
+	vb, err := strconv.ParseInt(strings.TrimSpace(form), 10, 64)
+	if err != nil {
+		vb = 2
+	}
 	if vb < 1 {
 		vb = 1
+	}
+	if vb > 10_000 {
+		vb = 10_000
 	}
 	return vb * 1000
 }

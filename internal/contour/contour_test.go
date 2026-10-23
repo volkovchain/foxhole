@@ -1,6 +1,7 @@
 package contour
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -32,6 +33,36 @@ func TestExistsAndInit(t *testing.T) {
 	}
 	if err := c.Init([]byte("a"), []byte("b")); err != ErrAlreadyInitialized {
 		t.Fatalf("повторный Init: err = %v", err)
+	}
+}
+
+func TestValidateMasterPassword(t *testing.T) {
+	if err := ValidateMasterPassword([]byte("short")); !errors.Is(err, ErrWeakPassword) {
+		t.Fatalf("short password err=%v", err)
+	}
+	if err := ValidateMasterPassword([]byte("correct horse battery staple")); err != nil {
+		t.Fatalf("strong passphrase rejected: %v", err)
+	}
+	if err := ValidateMasterPassword(make([]byte, maxMasterPasswordBytes+1)); err == nil {
+		t.Fatal("oversized password accepted")
+	}
+
+	c := New(t.TempDir())
+	if err := c.Init([]byte("short"), []byte("another short")); !errors.Is(err, ErrWeakPassword) {
+		t.Fatalf("production Init weak password err=%v", err)
+	}
+	if c.Exists() {
+		t.Fatal("weak password published a keystore")
+	}
+}
+
+func TestUnlockRejectsOversizedPasswordBeforeKDF(t *testing.T) {
+	c := newContour(t)
+	if err := c.Init([]byte("login"), []byte("duress")); err != nil {
+		t.Fatal(err)
+	}
+	if _, outcome, err := c.Unlock(make([]byte, maxMasterPasswordBytes+1)); err == nil || outcome != Wrong {
+		t.Fatalf("oversized unlock: outcome=%v err=%v", outcome, err)
 	}
 }
 

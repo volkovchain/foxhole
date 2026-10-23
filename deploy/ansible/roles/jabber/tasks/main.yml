@@ -1,0 +1,241 @@
+---
+- name: Дождаться hostname Jabber onion
+  ansible.builtin.wait_for:
+    path: "{{ jabber_onion_hs_dir }}/hostname"
+    timeout: 60
+
+- name: Прочитать hostname Jabber
+  ansible.builtin.slurp:
+    src: "{{ jabber_onion_hs_dir }}/hostname"
+  register: jabber_hostname_file
+
+- name: Определить домен JID
+  ansible.builtin.set_fact:
+    jabber_domain: "{{ jabber_hostname_file.content | b64decode | trim }}"
+
+- name: Сохранить адрес на контроллере
+  ansible.builtin.copy:
+    dest: "{{ controller_out_dir }}/jabber.hostname"
+    content: "{{ jabber_domain }}\n"
+    mode: "0600"
+  delegate_to: localhost
+  become: false
+
+- name: Сохранить Tor client-auth владельца на контроллере
+  ansible.builtin.copy:
+    dest: "{{ controller_out_dir }}/jabber.auth_private"
+    content: "{{ jabber_domain | replace('.onion', '') }}:descriptor:x25519:{{ jabber_secrets.owner_tor_private }}\n"
+    mode: "0600"
+  delegate_to: localhost
+  become: false
+  no_log: true
+
+- name: Настроить отдельный Tor client-auth для исходящего XMPP демона
+  ansible.builtin.copy:
+    dest: /var/lib/tor/onion_auth/foxhole-jabber.auth_private
+    content: "{{ jabber_domain | replace('.onion', '') }}:descriptor:x25519:{{ jabber_secrets.service_tor_private }}\n"
+    owner: "{{ tor_user }}"
+    group: "{{ tor_user }}"
+    mode: "0600"
+  no_log: true
+  notify: Restart tor
+
+- name: Скачать официальный пакет с фиксированной контрольной суммой
+  ansible.builtin.get_url:
+    url: "https://github.com/processone/ejabberd/releases/download/{{ jabber_version }}/ejabberd_{{ jabber_version }}-1_amd64.deb"
+    dest: "/var/cache/ejabberd_{{ jabber_version }}-1_amd64.deb"
+    checksum: "sha256:{{ jabber_package_sha256 }}"
+    mode: "0644"
+
+- name: Установить ejabberd без автоматического запуска публичных listeners
+  ansible.builtin.apt:
+    deb: "/var/cache/ejabberd_{{ jabber_version }}-1_amd64.deb"
+    policy_rc_d: 101
+
+- name: Запретить интерактивный вход сервис-пользователю
+  ansible.builtin.user:
+    name: ejabberd
+    shell: /usr/sbin/nologin
+    password_lock: true
+
+- name: Закрыть каталоги данных и логов
+  ansible.builtin.file:
+    path: "/opt/ejabberd/{{ item }}"
+    state: directory
+    owner: ejabberd
+    group: ejabberd
+    mode: "0700"
+  loop: [database, logs]
+
+- name: Защитить конфигурацию от записи сервис-пользователем
+  ansible.builtin.file:
+    path: /opt/ejabberd/conf
+    state: directory
+    owner: root
+    group: ejabberd
+    mode: "0750"
+
+- name: Проверить соответствие TLS-сертификата текущему onion
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - x509
+      - -in
+      - /opt/ejabberd/conf/foxhole-server.crt
+      - -noout
+      - -ext
+      - subjectAltName
+  register: jabber_certificate_check
+  changed_when: false
+  failed_when: false
+
+- name: Создать отдельный TLS-сертификат onion сервера
+  ansible.builtin.shell: |
+    set -euo pipefail
+    umask 077
+    openssl req -x509 -newkey rsa:3072 -nodes -days 825 \
+      -subj '/CN={{ jabber_domain }}' \
+      -addext 'subjectAltName=DNS:{{ jabber_domain }},DNS:conference.{{ jabber_domain }}' \
+      -keyout /opt/ejabberd/conf/foxhole-server.key \
+      -out /opt/ejabberd/conf/foxhole-server.crt
+    cat /opt/ejabberd/conf/foxhole-server.key /opt/ejabberd/conf/foxhole-server.crt > /opt/ejabberd/conf/server.pem
+    chown root:ejabberd /opt/ejabberd/conf/server.pem
+    chmod 0640 /opt/ejabberd/conf/server.pem
+  args:
+    executable: /bin/bash
+  when: >-
+    jabber_certificate_check.rc != 0 or
+    jabber_domain not in (jabber_certificate_check.stdout | regex_findall('DNS:([a-z0-9.-]+)'))
+  no_log: true
+  notify: Restart jabber
+
+- name: Развернуть приватную конфигурацию XMPP
+  ansible.builtin.template:
+    src: ejabberd.yml.j2
+    dest: /opt/ejabberd/conf/ejabberd.yml
+    owner: root
+    group: ejabberd
+    mode: "0640"
+  notify: Restart jabber
+
+- name: Ограничить Erlang distribution loopback и не запускать epmd
+  ansible.builtin.copy:
+    dest: /opt/ejabberd/conf/ejabberdctl.cfg
+    content: |
+      INET_DIST_INTERFACE=127.0.0.1
+      ERL_DIST_PORT=5210
+      ERL_EPMD_ADDRESS=127.0.0.1
+      ERLANG_NODE=ejabberd@localhost
+      ERL_OPTIONS="+S 2:2 +A 4"
+    owner: root
+    group: ejabberd
+    mode: "0640"
+  notify: Restart jabber
+
+- name: Создать Erlang cookie до включения read-only sandbox
+  ansible.builtin.shell: |
+    umask 077
+    openssl rand -hex 32 > /opt/ejabberd/.erlang.cookie
+    chown ejabberd:ejabberd /opt/ejabberd/.erlang.cookie
+    chmod 0400 /opt/ejabberd/.erlang.cookie
+  args:
+    creates: /opt/ejabberd/.erlang.cookie
+  no_log: true
+
+- name: Каталог systemd drop-in
+  ansible.builtin.file:
+    path: /etc/systemd/system/ejabberd.service.d
+    state: directory
+    mode: "0755"
+
+- name: Изолировать сервис и запретить clearnet egress
+  ansible.builtin.template:
+    src: hardening.conf.j2
+    dest: /etc/systemd/system/ejabberd.service.d/foxhole.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart jabber
+
+- name: Скопировать только публичный сертификат в trust store Foxhole
+  ansible.builtin.copy:
+    src: /opt/ejabberd/conf/foxhole-server.crt
+    dest: /etc/foxhole/jabber-ca.pem
+    remote_src: true
+    owner: root
+    group: foxhole
+    mode: "0640"
+  notify: Restart foxhole for jabber CA
+
+- name: Выгрузить публичный сертификат для клиентов
+  ansible.builtin.fetch:
+    src: /opt/ejabberd/conf/foxhole-server.crt
+    dest: "{{ controller_out_dir }}/jabber-ca.pem"
+    flat: true
+
+- name: Обновить профиль AppArmor Foxhole для pinned CA
+  ansible.builtin.include_role:
+    name: foxholed
+    tasks_from: apparmor
+
+- name: Обновить systemd-конфигурацию Foxhole с pinned CA
+  ansible.builtin.include_role:
+    name: foxholed
+    tasks_from: service
+
+- name: Применить конфигурацию перед регистрацией
+  ansible.builtin.meta: flush_handlers
+
+- name: Запустить и включить Jabber
+  ansible.builtin.systemd_service:
+    name: ejabberd
+    state: started
+    enabled: true
+    daemon_reload: true
+
+- name: Дождаться готовности ejabberd
+  ansible.builtin.command: /usr/sbin/ejabberdctl status
+  register: jabber_ready
+  changed_when: false
+  retries: 10
+  delay: 3
+  until: jabber_ready.rc == 0
+
+- name: Проверить наличие аккаунта владельца
+  ansible.builtin.command:
+    argv: [/usr/sbin/ejabberdctl, registered_users, "{{ jabber_domain }}"]
+  register: jabber_owner_exists
+  changed_when: false
+
+- name: Создать первый аккаунт без пароля в argv
+  when: jabber_owner not in jabber_owner_exists.stdout_lines
+  block:
+    - name: Подготовить временный импорт XEP-0227 в tmpfs
+      ansible.builtin.copy:
+        dest: /run/foxhole-jabber/owner.xml
+        content: >-
+          <server-data xmlns="urn:xmpp:pie:0"><host jid="{{ jabber_domain }}"><user
+          name="{{ jabber_owner }}" password="{{ jabber_secrets.owner_password | e }}"/></host></server-data>
+        owner: ejabberd
+        group: ejabberd
+        mode: "0600"
+      no_log: true
+
+    - name: Импортировать аккаунт
+      ansible.builtin.command:
+        argv: [/usr/sbin/ejabberdctl, import_piefxis, /run/foxhole-jabber/owner.xml]
+      changed_when: true
+      no_log: true
+  always:
+    - name: Удалить временный файл с паролем
+      ansible.builtin.file:
+        path: /run/foxhole-jabber/owner.xml
+        state: absent
+      no_log: true
+
+- name: Подтвердить регистрацию владельца
+  ansible.builtin.command:
+    argv: [/usr/sbin/ejabberdctl, registered_users, "{{ jabber_domain }}"]
+  register: jabber_registered_users
+  changed_when: false
+  failed_when: jabber_owner not in jabber_registered_users.stdout_lines

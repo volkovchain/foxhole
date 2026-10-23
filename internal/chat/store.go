@@ -7,6 +7,7 @@
 package chat
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -110,22 +111,30 @@ func Open(path string, dek []byte) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	plain, err := crypto.Decrypt(dek, blob)
+	plain, legacy, err := crypto.DecryptDomain(dek, "chat-v1", blob)
 	if err != nil {
 		return nil, err
 	}
+	defer crypto.Zero(plain)
 	var fm fileModel
-	if err := json.Unmarshal(plain, &fm); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(plain))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&fm); err != nil {
 		return nil, err
 	}
-	crypto.Zero(plain)
 	if fm.Reads == nil {
 		fm.Reads = map[string]time.Time{}
 	}
 	if fm.OTRKeys == nil {
 		fm.OTRKeys = map[string][]byte{}
 	}
-	return &Store{path: path, dek: dek, accounts: fm.Accounts, messages: fm.Messages, rooms: fm.Rooms, reads: fm.Reads, otrKeys: fm.OTRKeys}, nil
+	s := &Store{path: path, dek: dek, accounts: fm.Accounts, messages: fm.Messages, rooms: fm.Rooms, reads: fm.Reads, otrKeys: fm.OTRKeys}
+	if legacy {
+		if err := s.Save(); err != nil {
+			return nil, err
+		}
+	}
+	return s, nil
 }
 
 // OpenOrCreate открывает хранилище, создавая пустое, если файла ещё нет (миграция старых
@@ -154,7 +163,7 @@ func (s *Store) saveModelLocked(fm fileModel) error {
 	if err != nil {
 		return err
 	}
-	blob, err := crypto.Encrypt(s.dek, plain)
+	blob, err := crypto.EncryptDomain(s.dek, "chat-v1", plain)
 	crypto.Zero(plain)
 	if err != nil {
 		return err
@@ -466,7 +475,7 @@ func (s *Store) RemoveRoom(account, jidStr string) error {
 	fm := s.modelLocked()
 	kept := fm.Rooms[:0]
 	for _, rm := range fm.Rooms {
-		if !(rm.Account == account && strings.EqualFold(rm.JID, jidStr)) {
+		if rm.Account != account || !strings.EqualFold(rm.JID, jidStr) {
 			kept = append(kept, rm)
 		}
 	}

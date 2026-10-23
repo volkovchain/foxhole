@@ -8,11 +8,10 @@
 // internal/chat/xmpp/testserver.sh поднимает сервер, transport_integration_test.go
 // (build-tag `integration`) гоняет сценарии.
 //
-// НЕ проверено вживую: маршрут к .onion XMPP-серверу через Tor SOCKS5 (Tor не ходит на
-// localhost, а onion-сервер в этой среде недоступен). Сам SOCKS5-дозвон стандартный
-// (golang.org/x/net/proxy), но end-to-end через onion ещё не прогонялся. Поэтому в демоне
-// транспортом по умолчанию остаётся проверенный loopback; реальный включается флагом
-// `-transport xmpp` (см. docs/05 M3).
+// 2026-10-23 проверен также настоящий Tor SOCKS5 -> onion ejabberd 26.09 с client-auth,
+// pinned STARTTLS, OTR/SMP, roster и MUC, включая подключение через HTTP UI foxholed.
+// FOXHOLE_XMPP_TOR_SOCKS включает этот путь в integration tests вместо локального dialer.
+// По умолчанию демон использует loopback; реальный транспорт включается -transport xmpp.
 package xmpp
 
 import (
@@ -40,6 +39,9 @@ import (
 // Config — параметры транспорта.
 type Config struct {
 	TorSOCKS string // адрес Tor SOCKS5, по умолчанию 127.0.0.1:9050
+	// directDialer доступен только integration-тестам этого пакета. Production-код не может
+	// выбрать clearnet-путь: XMPP всегда направляется через Tor.
+	directDialer proxy.ContextDialer
 	// TLSConfig, если задан, используется как основа для STARTTLS. Позволяет закрепить
 	// сертификат известного сервера (cert pinning через RootCAs) — полезно для onion/clearnet
 	// XMPP-сервера с самоподписанным сертификатом. ServerName при необходимости
@@ -127,9 +129,11 @@ func (t *transport) Connect(ctx context.Context) (<-chan chat.IncomingMessage, e
 	}
 	address := net.JoinHostPort(host, strconv.Itoa(port))
 
-	baseDialer := &net.Dialer{Timeout: 20 * time.Second}
-	var dialer proxy.Dialer = baseDialer
-	if t.acc.UseTor {
+	var contextDialer proxy.ContextDialer
+	if t.cfg.directDialer != nil {
+		contextDialer = t.cfg.directDialer
+	} else {
+		baseDialer := &net.Dialer{Timeout: 20 * time.Second}
 		socks := t.cfg.TorSOCKS
 		if socks == "" {
 			socks = "127.0.0.1:9050"
@@ -138,11 +142,11 @@ func (t *transport) Connect(ctx context.Context) (<-chan chat.IncomingMessage, e
 		if err != nil {
 			return nil, err
 		}
-		dialer = pd
-	}
-	contextDialer, ok := dialer.(proxy.ContextDialer)
-	if !ok {
-		return nil, fmt.Errorf("xmpp: dialer не поддерживает отмену")
+		var ok bool
+		contextDialer, ok = pd.(proxy.ContextDialer)
+		if !ok {
+			return nil, fmt.Errorf("xmpp: Tor dialer не поддерживает отмену")
+		}
 	}
 	conn, err := contextDialer.DialContext(ctx, "tcp", address)
 	if err != nil {
@@ -156,7 +160,7 @@ func (t *transport) Connect(ctx context.Context) (<-chan chat.IncomingMessage, e
 		mxmpp.BindResource(),
 	)
 	if err != nil {
-		conn.Close()
+		_ = conn.Close()
 		return nil, err
 	}
 	runCtx, stop := context.WithCancel(context.Background())
@@ -179,7 +183,7 @@ func (t *transport) Connect(ctx context.Context) (<-chan chat.IncomingMessage, e
 	// входящие сообщения не доставляются. StartElement() корректно опускает пустые to/from.
 	if err := session.Send(ctx, stanza.Presence{}.Wrap(nil)); err != nil {
 		stop()
-		session.Close()
+		_ = session.Close()
 		return nil, err
 	}
 

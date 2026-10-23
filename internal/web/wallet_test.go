@@ -5,8 +5,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -57,6 +60,11 @@ func setupWalletSessionXMR(t *testing.T, moneroAddr string) (*httptest.Server, *
 }
 
 func setupWalletServer(t *testing.T, cfg Config) (*httptest.Server, *http.Client) {
+	_, ts, cl, _ := setupWalletServerState(t, cfg)
+	return ts, cl
+}
+
+func setupWalletServerState(t *testing.T, cfg Config) (*Server, *httptest.Server, *http.Client, *contour.Contour) {
 	t.Helper()
 	c := contour.New(t.TempDir())
 	c.Params = testKDF
@@ -71,7 +79,7 @@ func setupWalletServer(t *testing.T, cfg Config) (*httptest.Server, *http.Client
 	cl := newClient(t)
 	doSetup(t, cl, ts.URL, "login-pass", "duress-pass")
 	doLogin(t, cl, ts.URL, "login-pass")
-	return ts, cl
+	return s, ts, cl, c
 }
 
 func mustGetW(t *testing.T, cl *http.Client, url string) *http.Response {
@@ -318,6 +326,20 @@ func TestWalletBTCSendRejectsBadAddress(t *testing.T) {
 	}
 }
 
+func TestParseBTCAmountRejectsOverflowAndImpossibleSupply(t *testing.T) {
+	for _, input := range []string{"92233720369", "21000000.00000001", "999999999999999999"} {
+		if _, err := parseBTCAmount(input); err == nil {
+			t.Fatalf("parseBTCAmount(%q) accepted an overflowing/impossible value", input)
+		}
+	}
+	if got, err := parseBTCAmount("21000000"); err != nil || got != maxBTCSupplySat {
+		t.Fatalf("maximum supply: got=%d err=%v", got, err)
+	}
+	if got := feeRatePerKB("9223372036854775807"); got != 10_000_000 {
+		t.Fatalf("fee rate was not bounded: %d", got)
+	}
+}
+
 // TestWalletXMRFlow — настройка XMR через мок-ноду (create показывает сид один раз), баланс/адрес,
 // отправка с подтверждением, повторный показ сида за re-auth.
 func TestWalletXMRFlow(t *testing.T) {
@@ -377,5 +399,104 @@ func TestWalletXMRDisabled(t *testing.T) {
 	ts, cl := setupWalletSession(t, nil)
 	if !strings.Contains(body(t, mustGetW(t, cl, ts.URL+"/wallet")), "monero-wallet-rpc") {
 		t.Fatal("ожидалось сообщение о недоступности XMR")
+	}
+}
+
+func TestXMRSetupClosesWalletWhenStoreCommitFails(t *testing.T) {
+	var opened, closed atomic.Int32
+	rpcServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		switch req.Method {
+		case "open_wallet":
+			opened.Add(1)
+		case "close_wallet":
+			closed.Add(1)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": "0", "result": map[string]any{}})
+	}))
+	defer rpcServer.Close()
+
+	_, ts, cl, c := setupWalletServerState(t, Config{MoneroRPCAddr: strings.TrimPrefix(rpcServer.URL, "http://")})
+	csrf := grabCSRF(t, cl, ts.URL)
+	moved := c.Dir + ".moved"
+	if err := os.Rename(c.Dir, moved); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Rename(moved, c.Dir) })
+	resp, err := cl.PostForm(ts.URL+"/wallet/xmr/setup", url.Values{
+		"csrf": {csrf}, "network": {"stagenet"}, "wallet_file": {"w"}, "wallet_pass": {"p"}, "mode": {"open"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = body(t, resp)
+	if err := os.Rename(moved, c.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if opened.Load() != 1 || closed.Load() != 1 {
+		t.Fatalf("open=%d close=%d, wallet must close after failed commit", opened.Load(), closed.Load())
+	}
+}
+
+func TestLockCancelsInFlightXMRRPCBeforeDestroyingSession(t *testing.T) {
+	var block atomic.Bool
+	started := make(chan struct{})
+	var once sync.Once
+	rpcServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method == "get_balance" && block.Load() {
+			once.Do(func() { close(started) })
+			<-r.Context().Done()
+			return
+		}
+		result := map[string]any{}
+		if req.Method == "get_balance" {
+			result = map[string]any{"balance": uint64(1), "unlocked_balance": uint64(1)}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": "0", "result": result})
+	}))
+	defer rpcServer.Close()
+
+	s, ts, cl, _ := setupWalletServerState(t, Config{MoneroRPCAddr: strings.TrimPrefix(rpcServer.URL, "http://")})
+	csrf := grabCSRF(t, cl, ts.URL)
+	resp, err := cl.PostForm(ts.URL+"/wallet/xmr/setup", url.Values{
+		"csrf": {csrf}, "network": {"stagenet"}, "wallet_file": {"w"}, "wallet_pass": {"p"}, "mode": {"open"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = body(t, resp)
+
+	block.Store(true)
+	requestDone := make(chan struct{})
+	go func() {
+		resp, _ := cl.Get(ts.URL + "/wallet/xmr")
+		if resp != nil {
+			resp.Body.Close()
+		}
+		close(requestDone)
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("XMR RPC did not start")
+	}
+	locked := make(chan struct{})
+	go func() { s.Lock(); close(locked) }()
+	select {
+	case <-locked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Lock waited for the 60s HTTP timeout instead of cancelling RPC")
+	}
+	select {
+	case <-requestDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancelled wallet request did not exit")
 	}
 }

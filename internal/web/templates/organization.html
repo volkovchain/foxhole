@@ -1,0 +1,29 @@
+{{define "groupField"}}
+<label>Группа
+  <select name="group">
+    <option value="">Без группы</option>
+    {{range .Groups}}<option value="{{.ID}}"{{if eq .ID $.SelectedGroup}} selected{{end}}>{{.Name}}</option>{{end}}
+  </select>
+</label>
+<p class="muted small"><a href="/groups" target="_blank" rel="noopener">Управление группами</a> · одна группа на запись</p>
+{{end}}
+
+{{define "organizationFilter"}}
+<form method="post" action="{{.FilterAction}}" class="card" role="search">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  {{if ne .FilterReset "/wallet"}}<label>Поиск<input type="search" name="q" value="{{.Query}}" placeholder="Название, логин, адрес, тег, заметка…"></label>{{end}}
+  <label>Группа<select name="group">
+    <option value="">Все группы</option>
+    <option value="-"{{if eq .FilterGroup "-"}} selected{{end}}>Без группы</option>
+    {{range .Groups}}<option value="{{.ID}}"{{if eq .ID $.FilterGroup}} selected{{end}}>{{.Name}}</option>{{end}}
+  </select></label>
+  {{if .TagChoices}}<fieldset class="tagchoices"><legend>Теги — должны совпасть все выбранные</legend>
+    {{range .TagChoices}}<label class="tag{{if .Selected}} active{{end}}"><input type="checkbox" name="tag" value="{{.Name}}"{{if .Selected}} checked{{end}}> {{.Name}}</label>{{end}}
+  </fieldset>{{end}}
+  <button type="submit">Применить</button>
+  <a class="btn ghost" href="{{.FilterReset}}">Сбросить</a>
+  <a href="/groups">Управление группами</a>
+</form>
+{{end}}
+
+{{define "tagSuggestions"}}<datalist id="known-tags">{{range .AllTags}}<option value="{{.}}"></option>{{end}}</datalist>{{end}}

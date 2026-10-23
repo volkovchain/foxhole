@@ -1,4 +1,14 @@
 ---
+- name: Приватный bitcoin.conf (RPC-секреты вне argv)
+  ansible.builtin.template:
+    src: bitcoin.conf.j2
+    dest: "{{ bitcoin_data_dir }}/bitcoin.conf"
+    owner: "{{ bitcoin_user }}"
+    group: "{{ bitcoin_group }}"
+    mode: "0600"
+  no_log: true
+  notify: Restart bitcoind
+
 - name: Systemd-юнит bitcoind (egress onion-only через Tor)
   ansible.builtin.template:
     src: bitcoind.service.j2

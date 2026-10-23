@@ -1,4 +1,14 @@
 ---
+- name: Приватный config monero-wallet-rpc (секреты вне argv)
+  ansible.builtin.template:
+    src: monero-wallet-rpc.conf.j2
+    dest: /etc/monero-wallet-rpc.conf
+    owner: root
+    group: "{{ monero_group }}"
+    mode: "0640"
+  no_log: true
+  notify: Restart monero-wallet-rpc
+
 - name: Systemd-юнит monerod (egress onion-only через Tor)
   ansible.builtin.template:
     src: monerod.service.j2

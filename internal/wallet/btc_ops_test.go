@@ -322,7 +322,7 @@ func TestBTCServicePropagatesChainErrors(t *testing.T) {
 	})
 }
 
-func TestBTCServiceSendAdvancesChangeOnlyAfterBroadcast(t *testing.T) {
+func TestBTCServiceSendReservesChangeBeforeBroadcast(t *testing.T) {
 	newService := func(t *testing.T, broadcastErr error) (*Store, *recordingChain, *BTCService) {
 		t.Helper()
 		s := newStore(t)
@@ -340,11 +340,22 @@ func TestBTCServiceSendAdvancesChangeOnlyAfterBroadcast(t *testing.T) {
 			t.Fatalf("Send err=%v, want %v", err, wantErr)
 		}
 		state, _ := s.BTC()
-		if state.NextChange != 0 {
-			t.Fatalf("change-index продвинут после отказа broadcast: %d", state.NextChange)
+		if state.NextChange != 1 {
+			t.Fatalf("change-index не зарезервирован до отказа broadcast: %d", state.NextChange)
 		}
 		if len(chain.broadcasts) != 1 {
 			t.Fatalf("broadcast calls=%d, want 1", len(chain.broadcasts))
+		}
+	})
+
+	t.Run("persistence failure prevents broadcast", func(t *testing.T) {
+		s, chain, svc := newService(t, nil)
+		s.path = filepath.Join(t.TempDir(), "missing", "wallet.dat")
+		if _, err := svc.Send(sendRecipient(t), 100_000, 1000); err == nil {
+			t.Fatal("Send должен вернуть ошибку durable reserve")
+		}
+		if len(chain.broadcasts) != 0 {
+			t.Fatalf("broadcast calls=%d, want 0", len(chain.broadcasts))
 		}
 	})
 

@@ -27,7 +27,7 @@ type presencePayload struct {
 // (IQ-раунд-трип). Ошибки не фатальны — чат работает и без полного roster.
 func (t *transport) fetchRoster(ctx context.Context) {
 	iter := roster.Fetch(ctx, t.sess)
-	defer iter.Close()
+	defer func() { _ = iter.Close() }()
 	for iter.Next() {
 		item := iter.Item()
 		j := item.JID.Bare().String()

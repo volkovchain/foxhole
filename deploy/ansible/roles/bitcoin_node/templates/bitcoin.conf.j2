@@ -1,0 +1,6 @@
+# {{ ansible_managed }}
+# RPC credentials не попадают в публичный systemd unit и process argv.
+{% if bitcoin_rpc_user | length > 0 %}
+rpcuser={{ bitcoin_rpc_user }}
+rpcpassword={{ bitcoin_rpc_pass }}
+{% endif %}

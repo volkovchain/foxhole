@@ -1,0 +1,7 @@
+# {{ ansible_managed }}
+# Секретные параметры не попадают в публичный systemd unit и process argv.
+{% if monero_rpc_user | length > 0 %}
+rpc-login={{ monero_rpc_user }}:{{ monero_rpc_pass }}
+{% else %}
+disable-rpc-login=1
+{% endif %}

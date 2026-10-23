@@ -2,40 +2,19 @@
 {{define "content"}}
 <h1>Доступы</h1>
 
-{{if and (not .Records) (eq .Query "") (eq .Tag "")}}
-  <p class="muted">Контур пуст. <a href="/vault/new">Добавить первый доступ →</a></p>
-{{else}}
-
-{{/* Поиск/фильтр — POST, чтобы запрос и тег не попадали в URL/историю браузера. */}}
-<form method="post" action="/vault/search" class="search" role="search">
-  <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <input type="search" name="q" value="{{.Query}}" placeholder="Поиск: название, логин, хост, тег, заметка…" autofocus>
-  {{if .Tag}}<input type="hidden" name="tag" value="{{.Tag}}">{{end}}
-  <button type="submit">Искать</button>
-  {{if or .Query .Tag}}<a class="btn ghost" href="/vault">Сбросить</a>{{end}}
-</form>
-
-{{if .AllTags}}
-<form method="post" action="/vault/search" class="tagbar">
-  <input type="hidden" name="csrf" value="{{.CSRF}}">
-  {{range .AllTags}}<button type="submit" name="tag" value="{{.}}" class="tag{{if eq . $.Tag}} active{{end}}">{{.}}</button>{{end}}
-</form>
-{{end}}
-
-{{if or .Query .Tag}}
-<p class="muted small">Фильтр: {{if .Query}}«{{.Query}}»{{end}}{{if and .Query .Tag}} + {{end}}{{if .Tag}}тег «{{.Tag}}»{{end}} · <a href="/vault">очистить</a></p>
-{{end}}
+{{template "organizationFilter" .}}
 
 {{if .Records}}
 <table class="list">
-  <thead><tr><th>Название</th><th>Тип</th><th>Логин</th><th>Теги</th><th>Ротация</th></tr></thead>
+  <thead><tr><th>Название</th><th>Тип</th><th>Логин</th><th>Группа</th><th>Теги</th><th>Ротация</th></tr></thead>
   <tbody>
   {{range .Records}}
     <tr>
       <td><a href="/vault/{{.ID}}">{{.Title}}</a></td>
       <td><span class="tag">{{.Type}}</span></td>
       <td>{{.Username}}</td>
-      <td class="tags">{{if .Tags}}<form method="post" action="/vault/search" class="tagform"><input type="hidden" name="csrf" value="{{$.CSRF}}">{{range .Tags}}<button type="submit" name="tag" value="{{.}}" class="tag">{{.}}</button> {{end}}</form>{{end}}</td>
+      <td>{{with index $.GroupNames .GroupID}}{{.}}{{else}}<span class="muted">Без группы</span>{{end}}</td>
+      <td class="tags">{{if .Tags}}<form method="post" action="/vault/search" class="tagform"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="group" value="{{$.FilterGroup}}"><input type="hidden" name="q" value="{{$.Query}}">{{range $.FilterTags}}<input type="hidden" name="tag" value="{{.}}">{{end}}{{range .Tags}}<button type="submit" name="tag" value="{{.}}" class="tag">{{.}}</button> {{end}}</form>{{end}}</td>
       <td>
         {{if .Overdue}}<span class="warn">⚠ просрочена</span>
         {{else if .NextDue}}<span class="muted small">до {{.NextDue}}</span>
@@ -46,8 +25,9 @@
   </tbody>
 </table>
 {{else}}
-  <p class="muted">Ничего не найдено. <a href="/vault">Сбросить фильтр →</a></p>
+  {{if and (not .Query) (not .FilterGroup) (not .FilterTags)}}<p class="muted">Контур пуст. <a href="/vault/new">Добавить первый доступ →</a></p>
+  {{else}}<p class="muted">Ничего не найдено. <a href="/vault">Сбросить фильтр →</a></p>{{end}}
 {{end}}
 
-{{end}}
+
 {{end}}

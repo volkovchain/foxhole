@@ -36,7 +36,7 @@ func Factory(inner chat.TransportFactory, keys KeyStore) chat.TransportFactory {
 		}
 		key, err := loadOrGenKey(keys, acc.ID)
 		if err != nil {
-			innerTr.Close()
+			_ = innerTr.Close()
 			return nil, err
 		}
 		return newLayer(innerTr, key), nil

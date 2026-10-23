@@ -200,7 +200,6 @@ func parseBackupHeader(data []byte) (header, salt []byte, p KDFParams, body []by
 	p.KeyLen = binary.LittleEndian.Uint32(data[off:])
 	off += 4
 	salt = data[off : off+saltLen]
-	off += saltLen
 
 	// Санити-границы: отсекают абсурдные и вырожденные параметры до вызова Argon2id.
 	if !kdfParamsInRange(p) {

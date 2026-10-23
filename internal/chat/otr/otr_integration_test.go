@@ -17,9 +17,13 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/binary"
+	"fmt"
+	"io"
 	"net"
 	"os"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,6 +36,123 @@ func env(k, def string) string {
 		return v
 	}
 	return def
+}
+
+// startLocalSOCKS поднимает одноразовый SOCKS5 proxy для живого локального ejabberd. Так
+// integration-тест проходит через тот же обязательный Tor-dialer интерфейс, не добавляя в
+// production Config способ прямого clearnet-подключения.
+func startLocalSOCKS(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	var connsMu sync.Mutex
+	conns := make(map[net.Conn]struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			connsMu.Lock()
+			conns[conn] = struct{}{}
+			connsMu.Unlock()
+			wg.Add(1)
+			go func(conn net.Conn) {
+				defer wg.Done()
+				defer func() {
+					connsMu.Lock()
+					delete(conns, conn)
+					connsMu.Unlock()
+				}()
+				handleTestSOCKS(conn)
+			}(conn)
+		}
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		<-done
+		connsMu.Lock()
+		for conn := range conns {
+			_ = conn.Close()
+		}
+		connsMu.Unlock()
+		wg.Wait()
+	})
+	return ln.Addr().String()
+}
+
+func handleTestSOCKS(client net.Conn) {
+	defer client.Close()
+	var greeting [2]byte
+	if _, err := io.ReadFull(client, greeting[:]); err != nil || greeting[0] != 5 {
+		return
+	}
+	methods := make([]byte, int(greeting[1]))
+	if _, err := io.ReadFull(client, methods); err != nil {
+		return
+	}
+	if _, err := client.Write([]byte{5, 0}); err != nil {
+		return
+	}
+	var request [4]byte
+	if _, err := io.ReadFull(client, request[:]); err != nil || request[0] != 5 || request[1] != 1 {
+		return
+	}
+	host, err := readTestSOCKSHost(client, request[3])
+	if err != nil {
+		return
+	}
+	var portBytes [2]byte
+	if _, err := io.ReadFull(client, portBytes[:]); err != nil {
+		return
+	}
+	upstream, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(int(binary.BigEndian.Uint16(portBytes[:])))), 5*time.Second)
+	if err != nil {
+		_, _ = client.Write([]byte{5, 1, 0, 1, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	defer upstream.Close()
+	if _, err := client.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0}); err != nil {
+		return
+	}
+	copied := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(upstream, client)
+		if tcp, ok := upstream.(*net.TCPConn); ok {
+			_ = tcp.CloseWrite()
+		}
+		close(copied)
+	}()
+	_, _ = io.Copy(client, upstream)
+	<-copied
+}
+
+func readTestSOCKSHost(r io.Reader, atyp byte) (string, error) {
+	switch atyp {
+	case 1:
+		buf := make([]byte, net.IPv4len)
+		_, err := io.ReadFull(r, buf)
+		return net.IP(buf).String(), err
+	case 3:
+		var size [1]byte
+		if _, err := io.ReadFull(r, size[:]); err != nil {
+			return "", err
+		}
+		buf := make([]byte, int(size[0]))
+		_, err := io.ReadFull(r, buf)
+		return string(buf), err
+	case 4:
+		buf := make([]byte, net.IPv6len)
+		_, err := io.ReadFull(r, buf)
+		return net.IP(buf).String(), err
+	default:
+		return "", fmt.Errorf("неподдерживаемый SOCKS atyp: %d", atyp)
+	}
 }
 
 // liveDialer возвращает фабрику OTR-над-XMPP транспортов и домен. Пропускает тест, если сервер
@@ -47,6 +168,10 @@ func liveDialer(t *testing.T) (func(jid, pass string) chat.Transport, string) {
 		t.Fatalf("неверный FOXHOLE_XMPP_ADDR %q: %v", addr, err)
 	}
 	p, _ := strconv.Atoi(port)
+	socksAddr := os.Getenv("FOXHOLE_XMPP_TOR_SOCKS")
+	if socksAddr == "" {
+		socksAddr = startLocalSOCKS(t)
+	}
 
 	var tlsCfg *tls.Config
 	if ca := os.Getenv("FOXHOLE_XMPP_CACERT"); ca != "" {
@@ -63,7 +188,7 @@ func liveDialer(t *testing.T) (func(jid, pass string) chat.Transport, string) {
 
 	ks := newMemKeyStore() // ключи различаются по ID учётки (jid)
 	dial := func(jid, pass string) chat.Transport {
-		f := Factory(xmpp.Factory(xmpp.Config{TLSConfig: tlsCfg}), ks)
+		f := Factory(xmpp.Factory(xmpp.Config{TLSConfig: tlsCfg, TorSOCKS: socksAddr}), ks)
 		tr, err := f(chat.Account{ID: jid, JID: jid, Password: pass, Server: host, Port: p})
 		if err != nil {
 			t.Fatalf("create %s: %v", jid, err)

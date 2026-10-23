@@ -108,6 +108,50 @@ func TestDecoySeedVisibleUnderDuress(t *testing.T) {
 	}
 }
 
+func TestReincarnationRecoversAfterCrashMidErase(t *testing.T) {
+	c := newContour(t)
+	login, duress := []byte("login"), []byte("duress")
+	if err := c.Init(login, duress); err != nil {
+		t.Fatal(err)
+	}
+	seedDecoy(t, c, login, vault.Record{Title: "Decoy", Secret: "plausible"})
+
+	ks, err := crypto.Load(c.keystorePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, decoyDEK := ks.Unlock(duress)
+	if res != crypto.Duress || decoyDEK == nil {
+		t.Fatalf("duress slot: res=%v", res)
+	}
+	defer crypto.Zero(decoyDEK)
+	if err := c.prepareReincarnation(duress, decoyDEK); err != nil {
+		t.Fatal(err)
+	}
+	// Имитируем сбой после начала уничтожения, но до публикации decoy.
+	if err := crypto.SecureDelete(c.keystorePath()); err != nil {
+		t.Fatal(err)
+	}
+	if err := crypto.SecureDelete(c.vaultPath()); err != nil {
+		t.Fatal(err)
+	}
+
+	s, outcome, err := c.Unlock(duress)
+	if err != nil || outcome != Normal {
+		t.Fatalf("recovery unlock: outcome=%v err=%v", outcome, err)
+	}
+	defer s.Close()
+	records := s.Vault().List()
+	if len(records) != 1 || records[0].Title != "Decoy" {
+		t.Fatalf("recovered records=%+v", records)
+	}
+	for _, p := range []string{c.reincarnationMarkerPath(), c.reincarnationKeystorePath()} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("recovery artifact remains: %s err=%v", p, err)
+		}
+	}
+}
+
 // TestDuressCleansDecoyArtifacts: после duress на диске не остаётся decoy-* файлов и держателя —
 // раскладка неотличима от обычного одиночного контура.
 func TestDuressCleansDecoyArtifacts(t *testing.T) {

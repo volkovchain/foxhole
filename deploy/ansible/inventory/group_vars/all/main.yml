@@ -93,8 +93,8 @@ monerod_rpc_port: 18081                      # RPC monerod (loopback, тольк
 monero_wallet_rpc_port: 18083               # monero-wallet-rpc → foxholed -monero-rpc
 monero_socks_port: 9051                      # выделенный Tor SocksPort (stream isolation)
 monero_pruned: true                          # pruned-нода (меньше диска); false = full
-# Onion-пиры monerod (exclusive/priority) — задать реальные .onion:port. Пусто = только DNS-сиды
-# (нежелательно для приватности; выставьте явные onion-ноды). См. официальный getmonero Tor-гайд.
+# Onion-пиры monerod — обязательные v3 .onion:port при deploy_monero_node=true. Роль использует
+# только add-exclusive-node и откажется разворачиваться с пустым/clearnet списком.
 monero_onion_peers: []
 
 # Bitcoin (опционально; свой полный узел вместо neutrino)

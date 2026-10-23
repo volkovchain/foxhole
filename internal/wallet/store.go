@@ -6,8 +6,8 @@
 //
 // Этап 0 (этот файл) — только контейнер под DEK по образцу internal/chat/store.go: полноценная
 // крипта/сеть кошельков (деривация BTC, драйв monero-wallet-rpc) добавляется на следующих этапах,
-// заполняя поля BTCWallet/XMRWallet. Формат файла — additive JSON (omitempty + nil-guards), чтобы
-// старые контуры открывались forward-compatible.
+// заполняя поля BTCWallet/XMRWallet. JSON-схема v2 добавляет классификацию кошельков;
+// старые контуры читаются без меток, неизвестная версия отвергается (docs/04).
 //
 // Известное ограничение (как в vault/chat): секреты в памяти лежат как Go-string (неизменяемые,
 // не затираются). DEK — ссылка на memguard-буфер сессии; Store его не владеет и не затирает.
@@ -16,12 +16,14 @@
 package wallet
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
 	"sync"
 
 	"foxhole/internal/crypto"
+	"foxhole/internal/organize"
 )
 
 // ErrNotFound — кошелёк соответствующего типа не сконфигурирован.
@@ -48,16 +50,19 @@ type XMRWallet struct {
 // Store — расшифрованное хранилище кошельков в памяти, привязанное к файлу и DEK.
 // Потокобезопасно (web-driven, по образцу chat.Store): мьютекс сериализует доступ.
 type Store struct {
-	mu   sync.Mutex
-	path string
-	dek  []byte
-	btc  *BTCWallet
-	xmr  *XMRWallet
+	labels map[string]organize.Labels
+	mu     sync.Mutex
+	path   string
+	dek    []byte
+	btc    *BTCWallet
+	xmr    *XMRWallet
 }
 
 type fileModel struct {
-	BTC *BTCWallet `json:"btc,omitempty"`
-	XMR *XMRWallet `json:"xmr,omitempty"`
+	SchemaVersion int                        `json:"schema_version,omitempty"`
+	Labels        map[string]organize.Labels `json:"labels,omitempty"`
+	BTC           *BTCWallet                 `json:"btc,omitempty"`
+	XMR           *XMRWallet                 `json:"xmr,omitempty"`
 }
 
 // Create создаёт пустое хранилище кошельков.
@@ -75,16 +80,32 @@ func Open(path string, dek []byte) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	plain, err := crypto.Decrypt(dek, blob)
+	plain, legacy, err := crypto.DecryptDomain(dek, "wallet-v1", blob)
 	if err != nil {
 		return nil, err
 	}
 	defer crypto.Zero(plain)
 	var fm fileModel
-	if err := json.Unmarshal(plain, &fm); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(plain))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&fm); err != nil {
 		return nil, err
 	}
-	return &Store{path: path, dek: dek, btc: fm.BTC, xmr: fm.XMR}, nil
+	if fm.SchemaVersion < 0 || fm.SchemaVersion > 2 {
+		return nil, errors.New("wallet: unsupported schema version")
+	}
+	for kind := range fm.Labels {
+		if kind != "btc" && kind != "xmr" {
+			return nil, errors.New("wallet: invalid labels key")
+		}
+	}
+	s := &Store{path: path, dek: dek, btc: fm.BTC, xmr: fm.XMR, labels: fm.Labels}
+	if legacy {
+		if err := s.Save(); err != nil {
+			return nil, err
+		}
+	}
+	return s, nil
 }
 
 // OpenOrCreate открывает хранилище, создавая пустое, если файла ещё нет (миграция контуров,
@@ -105,11 +126,11 @@ func (s *Store) Save() error {
 }
 
 func (s *Store) saveLocked() error {
-	plain, err := json.Marshal(fileModel{BTC: s.btc, XMR: s.xmr})
+	plain, err := json.Marshal(fileModel{SchemaVersion: 2, BTC: s.btc, XMR: s.xmr, Labels: s.labels})
 	if err != nil {
 		return err
 	}
-	blob, err := crypto.Encrypt(s.dek, plain)
+	blob, err := crypto.EncryptDomain(s.dek, "wallet-v1", plain)
 	crypto.Zero(plain)
 	if err != nil {
 		return err
@@ -178,6 +199,39 @@ func (s *Store) SetXMR(w XMRWallet) error {
 	s.xmr = &cp
 	if err := s.saveLocked(); err != nil {
 		s.xmr = previous
+		return err
+	}
+	return nil
+}
+
+// Labels возвращает копию классификации кошелька, не раскрывая ключевой материал.
+func (s *Store) Labels(kind string) organize.Labels {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	labels := s.labels[kind]
+	labels.Tags = append([]string(nil), labels.Tags...)
+	return labels
+}
+
+// SetLabels меняет только классификацию, сохраняя ключи и индексы адресов.
+func (s *Store) SetLabels(kind string, labels organize.Labels) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if (kind != "btc" && kind != "xmr") || (kind == "btc" && s.btc == nil) || (kind == "xmr" && s.xmr == nil) {
+		return ErrNotFound
+	}
+	if s.labels == nil {
+		s.labels = map[string]organize.Labels{}
+	}
+	previous, existed := s.labels[kind]
+	labels.Tags = organize.Tags(labels.Tags)
+	s.labels[kind] = labels
+	if err := s.saveLocked(); err != nil {
+		if existed {
+			s.labels[kind] = previous
+		} else {
+			delete(s.labels, kind)
+		}
 		return err
 	}
 	return nil

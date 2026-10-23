@@ -22,17 +22,18 @@ func (s *Server) handleLinksSearch(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) renderLinksList(w http.ResponseWriter, r *http.Request, query, tag string) {
 	s.withSession(w, r, func(sess *contour.Session, csrf string) {
-		s.html(w, "links", viewData{
+		group, tags := filterValues(r)
+		s.organizationHTML(w, sess, "links", viewData{
 			Authed: true, CSRF: csrf,
-			Links: sess.Links().Filter(query, tag),
-			Query: query, Tag: tag, AllTags: sess.Links().AllTags(),
+			Links: sess.Links().FilterLabels(query, group, tags, sess.Vault().Groups()),
+			Query: query, Tag: tag, FilterGroup: group, FilterTags: tags, FilterAction: "/links/search", FilterReset: "/links",
 		})
 	})
 }
 
 func (s *Server) handleLinksNewForm(w http.ResponseWriter, r *http.Request) {
-	s.withSession(w, r, func(_ *contour.Session, csrf string) {
-		s.html(w, "links_form", viewData{Authed: true, CSRF: csrf, LinkForm: &linkFormData{
+	s.withSession(w, r, func(sess *contour.Session, csrf string) {
+		s.organizationHTML(w, sess, "links_form", viewData{Authed: true, CSRF: csrf, LinkForm: &linkFormData{
 			Action: "/links/new", SubmitLabel: "Добавить",
 		}})
 	})
@@ -41,13 +42,16 @@ func (s *Server) handleLinksNewForm(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleLinksCreate(w http.ResponseWriter, r *http.Request) {
 	s.withSession(w, r, func(sess *contour.Session, csrf string) {
 		l, errMsg := linkFromForm(r)
+		if !sess.Vault().ValidGroup(l.GroupID) {
+			errMsg = "группа не найдена"
+		}
 		if errMsg != "" {
-			s.html(w, "links_form", viewData{Authed: true, CSRF: csrf,
+			s.organizationHTML(w, sess, "links_form", viewData{Authed: true, CSRF: csrf,
 				Error: errMsg, LinkForm: linkFormFromRequest(r, "/links/new", "Добавить")})
 			return
 		}
 		if _, err := sess.Links().Add(l); err != nil {
-			s.html(w, "links_form", viewData{Authed: true, CSRF: csrf,
+			s.organizationHTML(w, sess, "links_form", viewData{Authed: true, CSRF: csrf,
 				Error: err.Error(), LinkForm: linkFormFromRequest(r, "/links/new", "Добавить")})
 			return
 		}
@@ -63,9 +67,9 @@ func (s *Server) handleLinksEditForm(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		s.html(w, "links_form", viewData{Authed: true, CSRF: csrf, LinkForm: &linkFormData{
+		s.organizationHTML(w, sess, "links_form", viewData{Authed: true, CSRF: csrf, LinkForm: &linkFormData{
 			Action: "/links/" + l.ID + "/edit", SubmitLabel: "Сохранить",
-			ID: l.ID, Title: l.Title, URL: l.URL,
+			GroupID: l.GroupID, ID: l.ID, Title: l.Title, URL: l.URL,
 			Tags: strings.Join(l.Tags, ", "), Notes: l.Notes,
 		}})
 	})
@@ -80,17 +84,20 @@ func (s *Server) handleLinksUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		upd, errMsg := linkFromForm(r)
+		if !sess.Vault().ValidGroup(upd.GroupID) {
+			errMsg = "группа не найдена"
+		}
 		upd.ID = l.ID
 		if errMsg != "" {
 			fd := linkFormFromRequest(r, "/links/"+l.ID+"/edit", "Сохранить")
 			fd.ID = l.ID
-			s.html(w, "links_form", viewData{Authed: true, CSRF: csrf, Error: errMsg, LinkForm: fd})
+			s.organizationHTML(w, sess, "links_form", viewData{Authed: true, CSRF: csrf, Error: errMsg, LinkForm: fd})
 			return
 		}
 		if err := sess.Links().Update(upd); err != nil {
 			fd := linkFormFromRequest(r, "/links/"+l.ID+"/edit", "Сохранить")
 			fd.ID = l.ID
-			s.html(w, "links_form", viewData{Authed: true, CSRF: csrf, Error: err.Error(), LinkForm: fd})
+			s.organizationHTML(w, sess, "links_form", viewData{Authed: true, CSRF: csrf, Error: err.Error(), LinkForm: fd})
 			return
 		}
 		redirect(w, r, "/links")
@@ -100,7 +107,10 @@ func (s *Server) handleLinksUpdate(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleLinksDelete(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	s.withSession(w, r, func(sess *contour.Session, _ string) {
-		_ = sess.Links().Delete(id)
+		if err := sess.Links().Delete(id); err != nil {
+			operationError(w)
+			return
+		}
 		redirect(w, r, "/links")
 	})
 }
@@ -109,6 +119,7 @@ func (s *Server) handleLinksDelete(w http.ResponseWriter, r *http.Request) {
 // (пустой, если всё в порядке). URL проходит через links.ValidURL (схема http/https/xmpp).
 func linkFromForm(r *http.Request) (links.Link, string) {
 	var l links.Link
+	l.GroupID = strings.TrimSpace(r.PostFormValue("group"))
 	l.Title = strings.TrimSpace(r.PostFormValue("title"))
 	l.Notes = r.PostFormValue("notes")
 	for _, t := range strings.Split(r.PostFormValue("tags"), ",") {
@@ -129,7 +140,7 @@ func linkFromForm(r *http.Request) (links.Link, string) {
 
 func linkFormFromRequest(r *http.Request, action, label string) *linkFormData {
 	return &linkFormData{
-		Action: action, SubmitLabel: label,
+		Action: action, SubmitLabel: label, GroupID: strings.TrimSpace(r.PostFormValue("group")),
 		Title: r.PostFormValue("title"), URL: r.PostFormValue("url"),
 		Tags: r.PostFormValue("tags"), Notes: r.PostFormValue("notes"),
 	}

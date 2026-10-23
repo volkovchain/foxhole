@@ -2,6 +2,7 @@ package wallet
 
 import (
 	"fmt"
+	"sync"
 
 	"foxhole/internal/wallet/btc"
 )
@@ -138,8 +139,9 @@ func (s *Store) BTCWatchList() ([]string, error) {
 // Жизненный цикл привязан к сессии: Start при разблокировке, Stop при lock/idle/duress —
 // сетевой клиент не переживает сессию (инвариант средств, см. docs/02 §5.1).
 type BTCService struct {
-	store *Store
-	chain btc.Chain
+	store  *Store
+	chain  btc.Chain
+	sendMu sync.Mutex
 }
 
 // NewBTCService создаёт сервис поверх Store и chain-бэкенда (offline или neutrino).
@@ -210,19 +212,25 @@ func (b *BTCService) PrepareSend(toAddr string, amountSat, feeRatePerKB int64) (
 }
 
 // Send строит, подписывает и БРОАДКАСТИТ транзакцию через chain-бэкенд (Tor). При наличии change
-// продвигает индекс change-адреса (защита от reuse). Возвращает построенную tx с txid из сети.
+// сначала durable-резервирует следующий индекс. Если broadcast затем откажет, останется безопасный
+// gap, зато никакой принятый сетью перевод не сможет повторно использовать change-адрес.
 func (b *BTCService) Send(toAddr string, amountSat, feeRatePerKB int64) (*btc.BuiltTx, error) {
+	b.sendMu.Lock()
+	defer b.sendMu.Unlock()
+
 	built, err := b.PrepareSend(toAddr, amountSat, feeRatePerKB)
 	if err != nil {
 		return nil, err
+	}
+	if built.ChangeSat > 0 {
+		if err := b.store.AdvanceChange(); err != nil {
+			return nil, fmt.Errorf("wallet: не удалось сохранить новый change-индекс до broadcast: %w", err)
+		}
 	}
 	txid, err := b.chain.Broadcast(built.Tx)
 	if err != nil {
 		return nil, err
 	}
 	built.TxID = txid
-	if built.ChangeSat > 0 {
-		_ = b.store.AdvanceChange() // change-адрес израсходован — следующий раз брать новый
-	}
 	return built, nil
 }

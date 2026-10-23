@@ -1,4 +1,25 @@
 ---
+- name: Каталог runtime-конфигурации foxholed
+  ansible.builtin.file:
+    path: /etc/foxhole
+    state: directory
+    owner: root
+    group: "{{ foxhole_group }}"
+    mode: "0750"
+
+- name: Пароль monero RPC вне argv/systemd unit
+  ansible.builtin.copy:
+    content: "{{ monero_rpc_pass }}\n"
+    dest: /etc/foxhole/monero-rpc.pass
+    owner: root
+    group: "{{ foxhole_group }}"
+    mode: "0640"
+  when:
+    - deploy_monero_node | bool
+    - monero_rpc_user | length > 0
+  no_log: true
+  notify: Restart foxholed
+
 - name: Systemd-юнит foxholed (расширенная песочница)
   ansible.builtin.template:
     src: foxholed.service.j2

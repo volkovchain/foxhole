@@ -348,7 +348,7 @@ func (s *Server) handleChatAddAccount(w http.ResponseWriter, r *http.Request) {
 			Password: r.PostFormValue("password"),
 			Server:   strings.TrimSpace(r.PostFormValue("server")),
 			Port:     port,
-			UseTor:   r.PostFormValue("use_tor") == "1",
+			UseTor:   true, // сохранённое legacy-поле; сам XMPP transport принудительно использует Tor
 		}); err != nil {
 			operationError(w)
 			return

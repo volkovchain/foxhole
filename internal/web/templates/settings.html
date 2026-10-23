@@ -8,7 +8,7 @@
   <ul class="accounts">
     {{range .Accounts}}
     <li>
-      <span class="jid">{{.JID}}{{if .UseTor}} <span class="tag">tor</span>{{end}}</span>
+      <span class="jid">{{.JID}} <span class="tag">tor</span></span>
       {{if eq .ID $.ActiveAccount}}
         <span class="tag ok">{{$.ConnStatus}}</span>
         <form method="post" action="/chat/disconnect" class="inline">
@@ -37,7 +37,7 @@
       <label>Пароль<input type="password" name="password" autocomplete="off"></label>
       <label>Сервер (опц., напр. xxx.onion)<input name="server"></label>
       <label>Порт<input type="number" name="port" value="5222"></label>
-      <label class="check"><input type="checkbox" name="use_tor" value="1" checked> через Tor</label>
+      <p class="muted small">Соединение всегда маршрутизируется через Tor.</p>
       <button type="submit">Добавить</button>
     </form>
   </details>
@@ -47,8 +47,8 @@
   <h2>Сменить пароль входа</h2>
   <form method="post" action="/settings/passwd" autocomplete="off">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <label>Новый пароль<input type="password" name="new" required autocomplete="off"></label>
-    <label>Повтор<input type="password" name="new_confirm" required autocomplete="off"></label>
+    <label>Новый пароль<input type="password" name="new" minlength="20" required autocomplete="off"></label>
+    <label>Повтор<input type="password" name="new_confirm" minlength="20" required autocomplete="off"></label>
     <button type="submit">Сменить</button>
   </form>
 </section>
@@ -58,8 +58,8 @@
   <p class="muted small">Пароль уничтожения под принуждением. Должен отличаться от пароля входа.</p>
   <form method="post" action="/settings/duress" autocomplete="off">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <label>Новый duress-пароль<input type="password" name="new" required autocomplete="off"></label>
-    <label>Повтор<input type="password" name="new_confirm" required autocomplete="off"></label>
+    <label>Новый duress-пароль<input type="password" name="new" minlength="20" required autocomplete="off"></label>
+    <label>Повтор<input type="password" name="new_confirm" minlength="20" required autocomplete="off"></label>
     <button type="submit">Сменить</button>
   </form>
 </section>

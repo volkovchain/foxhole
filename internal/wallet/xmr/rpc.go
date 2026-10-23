@@ -14,12 +14,15 @@ package xmr
 
 import (
 	"bytes"
+	"context"
 	"crypto/md5"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -32,6 +35,7 @@ type Client struct {
 	http     *http.Client
 	user     string
 	pass     string
+	ctx      context.Context
 }
 
 // NewClient создаёт клиент. addr — host:port monero-wallet-rpc (loopback). user/pass пусты =
@@ -42,7 +46,30 @@ func NewClient(addr, user, pass string) *Client {
 		http:     &http.Client{Timeout: 60 * time.Second},
 		user:     user,
 		pass:     pass,
+		ctx:      context.Background(),
 	}
+}
+
+// WithContext возвращает неизменяемый request-scoped client. Отмена ctx прерывает текущий RPC,
+// позволяя foxholed заблокировать контур без ожидания timeout HTTP-клиента.
+func (c *Client) WithContext(ctx context.Context) *Client {
+	clone := *c
+	clone.ctx = ctx
+	return &clone
+}
+
+// ValidateLoopbackAddress отклоняет hostname и не-loopback endpoint. Числовой адрес исключает
+// неоднозначность DNS/rebinding в незашифрованном HTTP control channel к monero-wallet-rpc.
+func ValidateLoopbackAddress(addr string) error {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || port == "" {
+		return errors.New("xmr: RPC-адрес должен быть loopback IP в формате host:port")
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return errors.New("xmr: RPC разрешён только на числовом loopback IP")
+	}
+	return nil
 }
 
 type rpcRequest struct {
@@ -72,7 +99,7 @@ func (c *Client) call(method string, params, out any) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("monero-wallet-rpc: HTTP %d", resp.StatusCode)
 	}
@@ -94,7 +121,7 @@ func (c *Client) call(method string, params, out any) error {
 
 // do отправляет запрос, при необходимости проходя HTTP-digest-челлендж (monero-wallet-rpc).
 func (c *Client) do(body []byte) (*http.Response, error) {
-	req, err := http.NewRequest(http.MethodPost, c.endpoint, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(c.ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -108,12 +135,12 @@ func (c *Client) do(body []byte) (*http.Response, error) {
 	}
 	// Digest-челлендж: строим Authorization и повторяем запрос.
 	challenge := resp.Header.Get("WWW-Authenticate")
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	auth, err := c.digestAuth(challenge, http.MethodPost)
 	if err != nil {
 		return nil, err
 	}
-	req2, err := http.NewRequest(http.MethodPost, c.endpoint, bytes.NewReader(body))
+	req2, err := http.NewRequestWithContext(c.ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}

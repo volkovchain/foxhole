@@ -402,3 +402,16 @@ func TestDigestAuthFailuresAndLegacyChallenge(t *testing.T) {
 		}
 	})
 }
+
+func TestValidateLoopbackAddress(t *testing.T) {
+	for _, good := range []string{"127.0.0.1:18083", "127.42.0.1:1", "[::1]:18083"} {
+		if err := ValidateLoopbackAddress(good); err != nil {
+			t.Fatalf("%q rejected: %v", good, err)
+		}
+	}
+	for _, bad := range []string{"localhost:18083", "192.0.2.1:18083", "example.com:80", "127.0.0.1", "%"} {
+		if err := ValidateLoopbackAddress(bad); err == nil {
+			t.Fatalf("unsafe RPC address %q accepted", bad)
+		}
+	}
+}

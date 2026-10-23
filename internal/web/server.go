@@ -6,9 +6,12 @@
 package web
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
+	"log"
 	"net/http"
 	"sync"
 	"time"
@@ -21,7 +24,10 @@ import (
 	"foxhole/internal/wallet/btc"
 )
 
-const cookieName = "foxhole_session"
+const (
+	cookieName     = "foxhole_session"
+	maxRequestBody = 1 << 20 // 1 MiB для каждой изменяющей состояние формы
+)
 
 // Config — настройки сервера.
 type Config struct {
@@ -77,7 +83,12 @@ type Server struct {
 	moneroRPCPass      string
 
 	loginMu   sync.Mutex // сериализует Argon2id/backoff: одновременно выполняется только один login
+	lifecycle sync.Mutex // сериализует establish/lock и ожидание сетевых операций
 	mu        sync.Mutex
+	opWG      sync.WaitGroup
+	locking   bool
+	sessCtx   context.Context
+	sessStop  context.CancelFunc
 	sess      *contour.Session
 	engine    *chat.Engine
 	btcSvc    *wallet.BTCService // BTC-кошелёк текущей сессии (nil, если не сконфигурирован)
@@ -151,6 +162,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /setup", s.handleSetup)
 	mux.HandleFunc("POST /login", s.handleLogin)
 	mux.HandleFunc("POST /logout", s.requireAuth(s.handleLogout))
+
+	mux.HandleFunc("GET /groups", s.requireAuth(s.handleGroups))
+	mux.HandleFunc("POST /groups/save", s.requireAuth(s.handleGroupSave))
+	mux.HandleFunc("POST /groups/delete", s.requireAuth(s.handleGroupDelete))
+	mux.HandleFunc("POST /wallet/search", s.requireAuth(s.handleWalletOverview))
+	mux.HandleFunc("POST /wallet/{kind}/labels", s.requireAuth(s.handleWalletLabels))
 
 	mux.HandleFunc("GET /vault", s.requireAuth(s.handleList))
 	mux.HandleFunc("POST /vault/search", s.requireAuth(s.handleListSearch)) // поиск/фильтр — POST (не в URL)
@@ -235,23 +252,55 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /chat/room/send", s.requireAuth(s.handleChatRoomSend))
 	mux.HandleFunc("POST /chat/room/subject", s.requireAuth(s.handleChatRoomSubject))
 
-	return s.securityHeaders(mux)
+	return s.securityHeaders(limitRequestBody(mux))
 }
 
 // MaybeLock закрывает сессию, если истёк idle-timeout. Вызывается фоновым тикером демона.
 func (s *Server) MaybeLock() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.sess != nil && s.now().Sub(s.lastSeen) > s.idleTimeout {
-		s.lockLocked()
+	expired := s.sess != nil && s.now().Sub(s.lastSeen) > s.idleTimeout
+	s.mu.Unlock()
+	if expired {
+		s.Lock()
 	}
 }
 
 // Lock немедленно закрывает сессию (например, при остановке демона).
 func (s *Server) Lock() {
+	s.lifecycle.Lock()
+	defer s.lifecycle.Unlock()
+
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	if s.sess == nil {
+		s.mu.Unlock()
+		return
+	}
+	s.locking = true
+	if s.sessStop != nil {
+		s.sessStop()
+	}
+	s.mu.Unlock()
+
+	// После locking=true новые операции не входят. Текущие RPC получают отмену и обязаны
+	// завершиться до уничтожения DEK.
+	s.opWG.Wait()
+
+	s.mu.Lock()
+	xmrSvc := s.xmrSvc
+	s.xmrSvc = nil
+	s.mu.Unlock()
+	if xmrSvc != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := xmrSvc.WithContext(ctx).Stop(); err != nil {
+			log.Printf("wallet/xmr: close_wallet при блокировке: %v", err)
+		}
+		cancel()
+	}
+
+	s.mu.Lock()
 	s.lockLocked()
+	s.locking = false
+	s.mu.Unlock()
 }
 
 // CheckRotations ищет в сейфе просроченные/скоро-просроченные записи и, если есть новые (с учётом
@@ -310,6 +359,24 @@ func (s *Server) CheckRotations() {
 
 // --- middleware ---
 
+func limitRequestBody(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch {
+			r.Body = http.MaxBytesReader(w, r.Body, maxRequestBody)
+			if err := r.ParseForm(); err != nil {
+				var tooLarge *http.MaxBytesError
+				if errors.As(err, &tooLarge) {
+					http.Error(w, "тело запроса слишком большое", http.StatusRequestEntityTooLarge)
+				} else {
+					http.Error(w, "неверное тело запроса", http.StatusBadRequest)
+				}
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (s *Server) securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -367,19 +434,22 @@ func (s *Server) requireAuthPassive(h http.HandlerFunc) http.HandlerFunc {
 // sessionValid проверяет cookie и idle-timeout; при успехе обновляет lastSeen.
 func (s *Server) sessionValid(r *http.Request) bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.sess == nil {
+	if s.sess == nil || s.locking {
+		s.mu.Unlock()
 		return false
 	}
 	if s.now().Sub(s.lastSeen) > s.idleTimeout {
-		s.lockLocked()
+		s.mu.Unlock()
+		s.Lock()
 		return false
 	}
 	c, err := r.Cookie(cookieName)
 	if err != nil || subtle.ConstantTimeCompare([]byte(c.Value), []byte(s.token)) != 1 {
+		s.mu.Unlock()
 		return false
 	}
 	s.lastSeen = s.now()
+	s.mu.Unlock()
 	return true
 }
 
@@ -390,18 +460,21 @@ func (s *Server) sessionValid(r *http.Request) bool {
 // idle по-прежнему проверяется и лочит сессию (тогда поллинг получит 401 и уведёт на вход).
 func (s *Server) sessionValidPassive(r *http.Request) bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.sess == nil {
+	if s.sess == nil || s.locking {
+		s.mu.Unlock()
 		return false
 	}
 	if s.now().Sub(s.lastSeen) > s.idleTimeout {
-		s.lockLocked()
+		s.mu.Unlock()
+		s.Lock()
 		return false
 	}
 	c, err := r.Cookie(cookieName)
 	if err != nil || subtle.ConstantTimeCompare([]byte(c.Value), []byte(s.token)) != 1 {
+		s.mu.Unlock()
 		return false
 	}
+	s.mu.Unlock()
 	return true
 }
 
@@ -443,6 +516,8 @@ func (s *Server) establishLocked(sess *contour.Session) {
 		s.sess.Close()
 	}
 	s.sess = sess
+	s.sessCtx, s.sessStop = context.WithCancel(context.Background())
+	s.locking = false
 	factory := s.chatFactory
 	if s.enableOTR {
 		// OTR-ключ учётки хранится в chat.Store сессии (под DEK → под duress crypto-erase).
@@ -474,17 +549,15 @@ func (s *Server) lockLocked() {
 		_ = s.btcSvc.Stop()
 		s.btcSvc = nil
 	}
-	// Закрываем XMR-кошелёк на ноде (close_wallet выгружает ключи из процесса monero-wallet-rpc).
-	if s.xmrSvc != nil {
-		_ = s.xmrSvc.Stop()
-		s.xmrSvc = nil
-	}
+	// Lock останавливает XMR вне s.mu после завершения отменяемых операций.
 	if s.sess != nil {
 		s.sess.Close()
 		s.sess = nil
 	}
 	s.token = ""
 	s.csrf = ""
+	s.sessCtx = nil
+	s.sessStop = nil
 	s.reminded = map[string]time.Time{}
 	s.convTok = nil // токены диалогов не переживают сессию (JID-ссылки становятся мёртвыми)
 	s.convByKey = nil
@@ -503,11 +576,37 @@ func (s *Server) currentEngine() *chat.Engine {
 func (s *Server) withSession(w http.ResponseWriter, r *http.Request, fn func(*contour.Session, string)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.sess == nil {
+	if s.sess == nil || s.locking {
 		redirect(w, r, "/")
 		return
 	}
 	fn(s.sess, s.csrf)
+}
+
+// withXMROperation арендует текущую сессию, не удерживая s.mu во время network I/O. Lock помечает
+// сессию закрывающейся, отменяет ctx и ждёт все аренды до уничтожения DEK.
+func (s *Server) withXMROperation(w http.ResponseWriter, r *http.Request, fn func(*contour.Session, string, *wallet.XMRService, context.Context)) {
+	s.mu.Lock()
+	if s.sess == nil || s.locking {
+		s.mu.Unlock()
+		redirect(w, r, "/")
+		return
+	}
+	sess, csrf, svc, sessionCtx := s.sess, s.csrf, s.xmrSvc, s.sessCtx
+	s.opWG.Add(1)
+	s.mu.Unlock()
+	defer s.opWG.Done()
+
+	ctx, cancel := context.WithCancel(r.Context())
+	stop := context.AfterFunc(sessionCtx, cancel)
+	defer func() {
+		stop()
+		cancel()
+	}()
+	if svc != nil {
+		svc = svc.WithContext(ctx)
+	}
+	fn(sess, csrf, svc, ctx)
 }
 
 // withSessionJSON — вариант withSession для JSON-эндпоинтов: держит s.mu на время fn
@@ -537,7 +636,7 @@ func (s *Server) html(w http.ResponseWriter, page string, data viewData) {
 
 func (s *Server) handleStyle(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/css; charset=utf-8")
-	w.Write(styleCSS)
+	_, _ = w.Write(styleCSS)
 }
 
 // handleAppJS отдаёт встроенный (go:embed) клиентский скрипт live-обновлений чата. Только
@@ -545,7 +644,7 @@ func (s *Server) handleStyle(w http.ResponseWriter, _ *http.Request) {
 // не влияет на страницы, работающие вовсе без JS (вход, сейф).
 func (s *Server) handleAppJS(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-	w.Write(appJS)
+	_, _ = w.Write(appJS)
 }
 
 func redirect(w http.ResponseWriter, r *http.Request, to string) {

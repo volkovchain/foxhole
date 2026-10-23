@@ -1,7 +1,9 @@
 package vault
 
 import (
+	"bytes"
 	"crypto/rand"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -43,6 +45,38 @@ func TestAddGetList(t *testing.T) {
 	}
 	if len(v.List()) != 1 {
 		t.Fatalf("List len = %d", len(v.List()))
+	}
+}
+
+func TestLegacyMigrationAndCrossSchemaRejection(t *testing.T) {
+	key, path := newDEK(t), tmpVault(t)
+	legacy, err := crypto.Encrypt(key, []byte(`{"records":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, legacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(path, key); err != nil {
+		t.Fatalf("legacy migration failed: %v", err)
+	}
+	migrated, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(migrated, []byte("FHD1:vault-v1:")) {
+		t.Fatal("legacy vault was not migrated to a domain envelope")
+	}
+
+	cross, err := crypto.Encrypt(key, []byte(`{"accounts":[],"messages":[],"reads":{}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, cross, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(path, key); err == nil {
+		t.Fatal("legacy chat schema was accepted as a vault")
 	}
 }
 

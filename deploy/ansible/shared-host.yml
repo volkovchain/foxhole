@@ -1,0 +1,94 @@
+---
+# Установка рядом с существующими приложениями. Не применяет роли firewall,
+# audit_monitoring и общий baseline: они рассчитаны на выделенный хост.
+# LUKS должен быть подготовлен заранее; require_luks остаётся true по умолчанию.
+- name: Развернуть Foxhole на совместно используемом сервере
+  hosts: foxhole
+  become: true
+  gather_facts: true
+
+  pre_tasks:
+    - name: Проверить поддерживаемую ОС и безопасную конфигурацию
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['os_family'] == 'Debian'
+          - foxhole_listen_host == '127.0.0.1'
+          - onion_client_auth_enabled | bool
+          - not (ssh_onion_enabled | bool)
+          - not (lockdown_clearnet_ssh | bool)
+          - not (deploy_monero_node | bool)
+          - not (deploy_bitcoin_node | bool)
+        fail_msg: >-
+          Этот сценарий устанавливает только Foxhole и Tor с client-auth.
+          SSH и крипто-ноды на общем сервере не настраиваются.
+
+    - name: Проверить шифрование до установки и публикации сервиса
+      ansible.builtin.shell: |
+        set -o pipefail
+        target={{ item | quote }}
+        while [ ! -e "$target" ]; do target="$(dirname "$target")"; done
+        device="$(findmnt -no SOURCE --target "$target")"
+        lsblk -s -no TYPE "$device" | grep -qx crypt
+      args:
+        executable: /bin/bash
+      loop:
+        - "{{ foxhole_data_dir }}"
+        - "{{ onion_hs_dir }}"
+      changed_when: false
+      check_mode: false
+      when: require_luks | bool
+
+    - name: Установить зависимости из репозитория ОС
+      ansible.builtin.apt:
+        name:
+          - apparmor
+          - apparmor-utils
+          - ca-certificates
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Отключить swap и гибернацию для защиты ключей в RAM
+      ansible.builtin.include_role:
+        name: baseline_hardening
+        tasks_from: swap_hibernate
+
+  roles:
+    - role: tor_onion
+    - role: foxholed
+
+  post_tasks:
+    - name: Применить изменения сервисов перед проверкой
+      ansible.builtin.meta: flush_handlers
+
+    - name: Проверить HTTP на loopback без раскрытия cookie
+      ansible.builtin.uri:
+        url: "http://{{ foxhole_listen_host }}:{{ foxhole_listen_port }}/"
+        follow_redirects: none
+        status_code: [200, 302, 303]
+        return_content: false
+      register: foxhole_shared_http
+      retries: 10
+      delay: 2
+      until: foxhole_shared_http.status in [200, 302, 303]
+      no_log: true
+
+    - name: Проверить защитные HTTP-заголовки
+      ansible.builtin.assert:
+        that:
+          - foxhole_shared_http.cache_control == 'no-store'
+          - foxhole_shared_http.x_frame_options == 'DENY'
+          - foxhole_shared_http.x_content_type_options == 'nosniff'
+          - "\"default-src 'none'\" in foxhole_shared_http.content_security_policy"
+
+    - name: Проверить отсутствие swap
+      ansible.builtin.command: swapon --show --noheadings
+      register: foxhole_shared_swap
+      changed_when: false
+      failed_when: foxhole_shared_swap.stdout | trim | length > 0
+
+    - name: Сообщить о необходимости внешней проверки onion
+      ansible.builtin.debug:
+        msg: >-
+          HTTP на loopback отвечает; обязательна отдельная проверка через Tor
+          с client-auth и отказа без client-auth. Контур создаёт владелец в браузере.

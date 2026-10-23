@@ -2,6 +2,7 @@ package crypto
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 
 	"golang.org/x/crypto/chacha20poly1305"
@@ -37,6 +38,30 @@ func TestEncryptDecryptRoundtrip(t *testing.T) {
 		if !bytes.Equal(got, pt) {
 			t.Fatalf("roundtrip mismatch: got %x want %x", got, pt)
 		}
+	}
+}
+
+func TestDomainEnvelopeRejectsCrossStoreAndSupportsLegacy(t *testing.T) {
+	key := testKey()
+	blob, err := EncryptDomain(key, "vault-v1", []byte(`{"records":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, legacy, err := DecryptDomain(key, "vault-v1", blob)
+	if err != nil || legacy || string(plain) != `{"records":[]}` {
+		t.Fatalf("domain roundtrip: legacy=%v plain=%q err=%v", legacy, plain, err)
+	}
+	if _, _, err := DecryptDomain(key, "chat-v1", blob); !errors.Is(err, ErrDecrypt) {
+		t.Fatalf("cross-domain err=%v, want ErrDecrypt", err)
+	}
+
+	old, err := Encrypt(key, []byte(`{"records":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, legacy, err = DecryptDomain(key, "vault-v1", old)
+	if err != nil || !legacy || string(plain) != `{"records":[]}` {
+		t.Fatalf("legacy open: legacy=%v plain=%q err=%v", legacy, plain, err)
 	}
 }
 

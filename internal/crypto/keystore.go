@@ -356,8 +356,7 @@ func (ks *Keystore) ChangeLoginPassword(dek, newLoginPw []byte) error {
 	if err != nil {
 		return err
 	}
-	ks.slotA = slotA
-	return ks.write()
+	return ks.commitState(ks.version, slotA, ks.slotB)
 }
 
 // SetDuressPassword устанавливает новый duress-пароль для LEGACY-контура (v1): переобёртывает
@@ -374,9 +373,7 @@ func (ks *Keystore) SetDuressPassword(newDuressPw []byte) error {
 	if err != nil {
 		return err
 	}
-	ks.slotB = slotB
-	ks.version = formatVer
-	return ks.write()
+	return ks.commitState(formatVer, ks.slotA, slotB)
 }
 
 // SetDecoySlot оборачивает decoyDEK в duress-слот под duress-KEK = Argon2id(duressPw) и переводит
@@ -397,9 +394,28 @@ func (ks *Keystore) SetDecoySlot(decoyDEK, duressPw []byte) error {
 	if err != nil {
 		return err
 	}
-	ks.slotB = slotB
-	ks.version = formatVerDecoy
-	return ks.write()
+	return ks.commitState(formatVerDecoy, ks.slotA, slotB)
+}
+
+// commitState согласует объект в памяти с полным атомарным файлом, видимым после WriteFileAtomic.
+// Это важно, если rename прошёл, но fsync каталога отказал: вызывающий получает ошибку, хотя на
+// диске уже может быть новый файл.
+func (ks *Keystore) commitState(version uint8, slotA, slotB []byte) error {
+	oldVersion, oldA, oldB := ks.version, ks.slotA, ks.slotB
+	ks.version, ks.slotA, ks.slotB = version, slotA, slotB
+	if err := ks.write(); err != nil {
+		if persisted, loadErr := Load(ks.path); loadErr == nil {
+			ks.version = persisted.version
+			ks.params = persisted.params
+			ks.salt = persisted.salt
+			ks.slotA = persisted.slotA
+			ks.slotB = persisted.slotB
+		} else {
+			ks.version, ks.slotA, ks.slotB = oldVersion, oldA, oldB
+		}
+		return err
+	}
+	return nil
 }
 
 // Destroy выполняет crypto-erase keystore: уничтожает файл с обёрнутым DEK. После этого

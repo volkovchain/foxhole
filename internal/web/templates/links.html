@@ -2,33 +2,11 @@
 {{define "content"}}
 <h1>Ссылки</h1>
 
-{{if and (not .Links) (eq .Query "") (eq .Tag "")}}
-  <p class="muted">Пока нет ни одной ссылки. <a href="/links/new">Добавить первую →</a></p>
-{{else}}
-
-{{/* Поиск/фильтр — POST, чтобы запрос и тег не попадали в URL/историю браузера. */}}
-<form method="post" action="/links/search" class="search" role="search">
-  <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <input type="search" name="q" value="{{.Query}}" placeholder="Поиск: название, URL, тег, заметка…" autofocus>
-  {{if .Tag}}<input type="hidden" name="tag" value="{{.Tag}}">{{end}}
-  <button type="submit">Искать</button>
-  {{if or .Query .Tag}}<a class="btn ghost" href="/links">Сбросить</a>{{end}}
-</form>
-
-{{if .AllTags}}
-<form method="post" action="/links/search" class="tagbar">
-  <input type="hidden" name="csrf" value="{{.CSRF}}">
-  {{range .AllTags}}<button type="submit" name="tag" value="{{.}}" class="tag{{if eq . $.Tag}} active{{end}}">{{.}}</button>{{end}}
-</form>
-{{end}}
-
-{{if or .Query .Tag}}
-<p class="muted small">Фильтр: {{if .Query}}«{{.Query}}»{{end}}{{if and .Query .Tag}} + {{end}}{{if .Tag}}тег «{{.Tag}}»{{end}} · <a href="/links">очистить</a></p>
-{{end}}
+{{template "organizationFilter" .}}
 
 {{if .Links}}
 <table class="list">
-  <thead><tr><th>Название</th><th>Адрес</th><th>Теги</th><th></th></tr></thead>
+  <thead><tr><th>Название</th><th>Адрес</th><th>Группа</th><th>Теги</th><th></th></tr></thead>
   <tbody>
   {{range .Links}}
     <tr>
@@ -36,7 +14,8 @@
       {{/* html/template в контексте href санитизирует опасные схемы до #ZgotmplZ; схема
            дополнительно валидируется на вводе (links.ValidURL). rel — на случай clearnet-перехода. */}}
       <td class="linkcell"><a href="{{.URL}}" target="_blank" rel="noreferrer noopener">{{.URL}}</a></td>
-      <td class="tags">{{if .Tags}}<form method="post" action="/links/search" class="tagform"><input type="hidden" name="csrf" value="{{$.CSRF}}">{{range .Tags}}<button type="submit" name="tag" value="{{.}}" class="tag">{{.}}</button> {{end}}</form>{{end}}</td>
+      <td>{{with index $.GroupNames .GroupID}}{{.}}{{else}}<span class="muted">Без группы</span>{{end}}</td>
+      <td class="tags">{{if .Tags}}<form method="post" action="/links/search" class="tagform"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="group" value="{{$.FilterGroup}}"><input type="hidden" name="q" value="{{$.Query}}">{{range $.FilterTags}}<input type="hidden" name="tag" value="{{.}}">{{end}}{{range .Tags}}<button type="submit" name="tag" value="{{.}}" class="tag">{{.}}</button> {{end}}</form>{{end}}</td>
       <td class="rowactions">
         {{/* Копирование URL — прогрессивное улучшение; без JS адрес копируется из ссылки вручную. */}}
         <button type="button" class="btn ghost" data-copy-text="{{.URL}}">Копировать</button>
@@ -47,7 +26,7 @@
         </form>
       </td>
     </tr>
-    {{if .Notes}}<tr class="noterow"><td></td><td colspan="3" class="muted small">{{.Notes}}</td></tr>{{end}}
+    {{if .Notes}}<tr class="noterow"><td></td><td colspan="4" class="muted small">{{.Notes}}</td></tr>{{end}}
   {{end}}
   </tbody>
 </table>
@@ -57,5 +36,5 @@
 
 <p class="actions"><a class="btn" href="/links/new">+ Добавить ссылку</a></p>
 
-{{end}}
+
 {{end}}

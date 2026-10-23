@@ -28,6 +28,7 @@ import (
 	"foxhole/internal/chat/xmpp"
 	"foxhole/internal/contour"
 	"foxhole/internal/wallet/btc"
+	"foxhole/internal/wallet/xmr"
 	"foxhole/internal/web"
 )
 
@@ -46,10 +47,32 @@ func main() {
 	moneroRPC := flag.String("monero-rpc", "", "адрес monero-wallet-rpc (loopback host:port); пусто = XMR-кошелёк выключен")
 	moneroRPCUser := flag.String("monero-rpc-user", "", "логин HTTP-digest для monero-wallet-rpc (--rpc-login)")
 	moneroRPCPass := flag.String("monero-rpc-pass", "", "пароль HTTP-digest для monero-wallet-rpc (--rpc-login)")
+	moneroRPCPassFile := flag.String("monero-rpc-pass-file", "", "файл с паролем HTTP-digest (предпочтительно; секрет не попадает в argv)")
 	flag.Parse()
 
 	if !isLoopback(*addr) {
 		log.Fatalf("отказ: -addr %q не является loopback. Демон обязан слушать только локально и публиковаться через Tor.", *addr)
+	}
+	if *moneroRPC != "" {
+		if err := xmr.ValidateLoopbackAddress(*moneroRPC); err != nil {
+			log.Fatalf("отказ: небезопасный -monero-rpc %q: %v", *moneroRPC, err)
+		}
+	}
+	if *moneroRPCPass != "" && *moneroRPCPassFile != "" {
+		log.Fatal("отказ: задайте только один из -monero-rpc-pass и -monero-rpc-pass-file")
+	}
+	if *moneroRPCPassFile != "" {
+		value, err := os.ReadFile(*moneroRPCPassFile)
+		if err != nil {
+			log.Fatalf("не удалось прочитать -monero-rpc-pass-file: %v", err)
+		}
+		if len(value) == 0 || len(value) > 4096 {
+			log.Fatal("отказ: файл пароля monero RPC пуст или слишком велик")
+		}
+		*moneroRPCPass = strings.TrimRight(string(value), "\r\n")
+		for i := range value {
+			value[i] = 0
+		}
 	}
 
 	var chatFactory chat.TransportFactory
@@ -144,7 +167,9 @@ func main() {
 		srv.Lock() // затереть DEK в памяти при остановке
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		httpSrv.Shutdown(shutCtx)
+		if err := httpSrv.Shutdown(shutCtx); err != nil {
+			log.Printf("HTTP shutdown: %v", err)
+		}
 	}()
 
 	status := "инициализирован"

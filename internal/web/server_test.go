@@ -401,6 +401,27 @@ func TestSecurityHeaders(t *testing.T) {
 	}
 }
 
+func TestRequestBodyLimit(t *testing.T) {
+	s, _, _ := newTestServer(t)
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+
+	body := "csrf=x&login=" + strings.Repeat("a", maxRequestBody)
+	req, err := http.NewRequest(http.MethodPost, ts.URL+"/setup", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status=%d, want %d", resp.StatusCode, http.StatusRequestEntityTooLarge)
+	}
+}
+
 func TestCSRFRejected(t *testing.T) {
 	s, _, _ := newTestServer(t)
 	ts := httptest.NewServer(s.Handler())

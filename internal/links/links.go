@@ -11,6 +11,7 @@
 package links
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	"foxhole/internal/crypto"
+	"foxhole/internal/organize"
 )
 
 // ErrNotFound — ссылка не найдена.
@@ -35,6 +37,7 @@ var allowedSchemes = map[string]bool{"http": true, "https": true, "xmpp": true}
 
 // Link — одна закладка.
 type Link struct {
+	GroupID   string    `json:"group_id,omitempty"`
 	ID        string    `json:"id"`
 	Title     string    `json:"title"`
 	URL       string    `json:"url"`
@@ -55,7 +58,8 @@ type Store struct {
 }
 
 type fileModel struct {
-	Links []Link `json:"links"`
+	SchemaVersion int    `json:"schema_version,omitempty"`
+	Links         []Link `json:"links"`
 }
 
 // ValidURL проверяет и нормализует (обрезает пробелы) URL: разрешены только схемы http/https/xmpp
@@ -96,19 +100,30 @@ func Open(path string, dek []byte) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	plain, err := crypto.Decrypt(dek, blob)
+	plain, legacy, err := crypto.DecryptDomain(dek, "links-v1", blob)
 	if err != nil {
 		return nil, err
 	}
+	defer crypto.Zero(plain)
 	var fm fileModel
-	if err := json.Unmarshal(plain, &fm); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(plain))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&fm); err != nil {
 		return nil, err
 	}
-	crypto.Zero(plain)
+	if fm.SchemaVersion < 0 || fm.SchemaVersion > 2 {
+		return nil, errors.New("links: unsupported schema version")
+	}
 	if fm.Links == nil {
 		fm.Links = []Link{}
 	}
-	return &Store{path: path, dek: dek, Links: fm.Links}, nil
+	s := &Store{path: path, dek: dek, Links: fm.Links}
+	if legacy {
+		if err := s.Save(); err != nil {
+			return nil, err
+		}
+	}
+	return s, nil
 }
 
 // OpenOrCreate открывает хранилище, создавая пустое, если файла ещё нет (миграция старых
@@ -123,11 +138,15 @@ func OpenOrCreate(path string, dek []byte) (*Store, error) {
 
 // Save сериализует и атомарно записывает зашифрованное хранилище (0o600).
 func (s *Store) Save() error {
-	plain, err := json.Marshal(fileModel{Links: s.Links})
+	return s.saveLinks(s.Links)
+}
+
+func (s *Store) saveLinks(next []Link) error {
+	plain, err := json.Marshal(fileModel{SchemaVersion: 2, Links: next})
 	if err != nil {
 		return err
 	}
-	blob, err := crypto.Encrypt(s.dek, plain)
+	blob, err := crypto.EncryptDomain(s.dek, "links-v1", plain)
 	crypto.Zero(plain)
 	if err != nil {
 		return err
@@ -137,6 +156,7 @@ func (s *Store) Save() error {
 
 // Add добавляет ссылку: присваивает ID (если пуст) и метки времени, затем сохраняет.
 func (s *Store) Add(l Link) (Link, error) {
+	l.Tags = organize.Tags(l.Tags)
 	now := time.Now().UTC()
 	if l.ID == "" {
 		id, err := newID()
@@ -147,10 +167,11 @@ func (s *Store) Add(l Link) (Link, error) {
 	}
 	l.CreatedAt = now
 	l.UpdatedAt = now
-	s.Links = append(s.Links, l)
-	if err := s.Save(); err != nil {
+	next := append(append([]Link(nil), s.Links...), l)
+	if err := s.saveLinks(next); err != nil {
 		return Link{}, err
 	}
+	s.Links = next
 	return l, nil
 }
 
@@ -251,12 +272,18 @@ func (s *Store) Find(idOrTitle string) (*Link, int, bool) {
 
 // Update заменяет ссылку с тем же ID и сохраняет (CreatedAt сохраняется, UpdatedAt обновляется).
 func (s *Store) Update(l Link) error {
+	l.Tags = organize.Tags(l.Tags)
 	for i := range s.Links {
 		if s.Links[i].ID == l.ID {
 			l.CreatedAt = s.Links[i].CreatedAt
 			l.UpdatedAt = time.Now().UTC()
-			s.Links[i] = l
-			return s.Save()
+			next := append([]Link(nil), s.Links...)
+			next[i] = l
+			if err := s.saveLinks(next); err != nil {
+				return err
+			}
+			s.Links = next
+			return nil
 		}
 	}
 	return ErrNotFound
@@ -268,8 +295,13 @@ func (s *Store) Delete(idOrTitle string) error {
 	if !ok {
 		return ErrNotFound
 	}
-	s.Links = append(s.Links[:idx], s.Links[idx+1:]...)
-	return s.Save()
+	next := append([]Link(nil), s.Links...)
+	next = append(next[:idx], next[idx+1:]...)
+	if err := s.saveLinks(next); err != nil {
+		return err
+	}
+	s.Links = next
+	return nil
 }
 
 func newID() (string, error) {
@@ -278,4 +310,15 @@ func newID() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(b), nil
+}
+
+// FilterLabels объединяет текстовый поиск с общим справочником групп и всеми тегами.
+func (s *Store) FilterLabels(query, group string, tags []string, groups []organize.Group) []Link {
+	var out []Link
+	for _, l := range s.Filter(query, "") {
+		if organize.Match(groups, organize.Labels{GroupID: l.GroupID, Tags: l.Tags}, group, tags) {
+			out = append(out, l)
+		}
+	}
+	return out
 }

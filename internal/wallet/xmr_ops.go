@@ -1,6 +1,7 @@
 package wallet
 
 import (
+	"context"
 	"errors"
 
 	"foxhole/internal/wallet/xmr"
@@ -29,6 +30,13 @@ type XMRService struct {
 // NewXMRService создаёт сервис поверх Store и RPC-клиента monero-wallet-rpc.
 func NewXMRService(store *Store, rpc *xmr.Client) *XMRService {
 	return &XMRService{store: store, rpc: rpc}
+}
+
+// WithContext возвращает request-scoped view, чьи RPC отменяются вместе с ctx.
+func (x *XMRService) WithContext(ctx context.Context) *XMRService {
+	clone := *x
+	clone.rpc = x.rpc.WithContext(ctx)
+	return &clone
 }
 
 // Start открывает wallet-файл на ноде (пароль — из-под DEK).

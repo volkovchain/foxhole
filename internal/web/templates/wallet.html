@@ -1,5 +1,6 @@
 {{define "title"}}Кошельки{{end}}
 {{define "content"}}
+{{template "tagSuggestions" .}}
 {{with .Wallet}}
 
 {{if eq .Page "overview"}}
@@ -8,8 +9,10 @@
 <p class="muted small">Горячие кошельки под DEK (уничтожаются duress-паролём); весь сетевой обмен —
 только через Tor. Начинайте на testnet/stagenet с малых сумм.</p>
 
+{{template "organizationFilter" $}}
+{{if and (not .ShowBTC) (not .ShowXMR)}}<p class="muted">Ничего не найдено.</p>{{end}}
 <div class="walletcards">
-  {{with .BTCSummary}}
+  {{if .ShowBTC}}{{with .BTCSummary}}
   <section class="card walletcard">
     <h2>Bitcoin</h2>
     {{if .Configured}}
@@ -20,10 +23,21 @@
       <p class="muted">Не настроен.</p>
       <a href="{{.Link}}" class="btnlink">Создать / импортировать →</a>
     {{end}}
+    {{if .Configured}}
+    <form method="post" action="/wallet/btc/labels">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <label>Группа<select name="group">
+        <option value="">Без группы</option>
+        {{$selected := .GroupID}}{{range $.Groups}}<option value="{{.ID}}"{{if eq .ID $selected}} selected{{end}}>{{.Name}}</option>{{end}}
+      </select></label>
+      <label>Теги (через запятую)<input name="tags" list="known-tags" value="{{joinTags .Tags}}" autocomplete="off"></label>
+      <button type="submit">Сохранить группу и теги</button>
+    </form>
+    {{end}}
   </section>
-  {{end}}
+  {{end}}{{end}}
 
-  {{with .XMRSummary}}
+  {{if .ShowXMR}}{{with .XMRSummary}}
   <section class="card walletcard">
     <h2>Monero</h2>
     {{if not .Available}}
@@ -36,8 +50,19 @@
       <p class="muted">Не настроен.</p>
       <a href="{{.Link}}" class="btnlink">Создать / импортировать →</a>
     {{end}}
+    {{if .Configured}}
+    <form method="post" action="/wallet/xmr/labels">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <label>Группа<select name="group">
+        <option value="">Без группы</option>
+        {{$selected := .GroupID}}{{range $.Groups}}<option value="{{.ID}}"{{if eq .ID $selected}} selected{{end}}>{{.Name}}</option>{{end}}
+      </select></label>
+      <label>Теги (через запятую)<input name="tags" list="known-tags" value="{{joinTags .Tags}}" autocomplete="off"></label>
+      <button type="submit">Сохранить группу и теги</button>
+    </form>
+    {{end}}
   </section>
-  {{end}}
+  {{end}}{{end}}
 </div>
 
 {{else if eq .Page "btc"}}

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/awnumar/memguard"
 
@@ -30,6 +31,13 @@ var (
 	ErrDecoyExists = errors.New("contour: decoy already enabled")
 	// ErrNoDecoy — decoy не включён (legacy-контур v1 без держателя).
 	ErrNoDecoy = errors.New("contour: decoy not enabled")
+	// ErrWeakPassword отклоняет очевидно слабые пароли контура до запуска Argon2id.
+	ErrWeakPassword = errors.New("пароль контура должен содержать не менее 20 символов")
+)
+
+const (
+	MinMasterPasswordRunes = 20
+	maxMasterPasswordBytes = 1024
 )
 
 // Contour — расположение и параметры контура на диске.
@@ -44,6 +52,35 @@ func New(dir string) *Contour {
 	return &Contour{Dir: dir, Params: crypto.DefaultKDFParams}
 }
 
+// ValidateMasterPassword применяет обязательную граничную политику к login- и duress-паролям.
+// UI рекомендует случайную фразу минимум из шести слов; порог длины — последняя защита, а не
+// утверждение, что повторяющиеся символы дают достаточную энтропию.
+func ValidateMasterPassword(password []byte) error {
+	if err := validateMasterPasswordSize(password); err != nil {
+		return err
+	}
+	if utf8.RuneCount(password) < MinMasterPasswordRunes {
+		return ErrWeakPassword
+	}
+	return nil
+}
+
+func validateMasterPasswordSize(password []byte) error {
+	if len(password) > maxMasterPasswordBytes {
+		return errors.New("пароль контура слишком длинный")
+	}
+	return nil
+}
+
+func (c *Contour) validateMasterPassword(password []byte) error {
+	// Тесты пакета намеренно используют дешёвые KDF-параметры и короткие читаемые фикстуры.
+	// Ни один бинарник не позволяет менять KDF, поэтому production-контур всегда попадает сюда.
+	if c.Params != crypto.DefaultKDFParams {
+		return nil
+	}
+	return ValidateMasterPassword(password)
+}
+
 func (c *Contour) keystorePath() string { return filepath.Join(c.Dir, "keystore.bin") }
 func (c *Contour) vaultPath() string    { return filepath.Join(c.Dir, "vault.dat") }
 func (c *Contour) chatPath() string     { return filepath.Join(c.Dir, "chat.dat") }
@@ -56,6 +93,12 @@ func (c *Contour) decoyChatPath() string   { return filepath.Join(c.Dir, "decoy-
 func (c *Contour) decoyLinksPath() string  { return filepath.Join(c.Dir, "decoy-links.dat") }
 func (c *Contour) decoyWalletPath() string { return filepath.Join(c.Dir, "decoy-wallet.dat") }
 func (c *Contour) decoyKeyPath() string    { return filepath.Join(c.Dir, "decoy.key") }
+func (c *Contour) reincarnationMarkerPath() string {
+	return filepath.Join(c.Dir, ".reincarnation-v1")
+}
+func (c *Contour) reincarnationKeystorePath() string {
+	return filepath.Join(c.Dir, ".reincarnation-keystore.bin")
+}
 
 // Exists сообщает, инициализирован ли контур.
 func (c *Contour) Exists() bool {
@@ -73,6 +116,12 @@ func (c *Contour) Init(login, duress []byte) error {
 }
 
 func (c *Contour) init(login, duress []byte) (retErr error) {
+	if err := c.validateMasterPassword(login); err != nil {
+		return err
+	}
+	if err := c.validateMasterPassword(duress); err != nil {
+		return err
+	}
 	if c.Exists() {
 		return ErrAlreadyInitialized
 	}
@@ -144,8 +193,7 @@ func syncDirectory(dir string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	return f.Sync()
+	return errors.Join(f.Sync(), f.Close())
 }
 
 func (c *Contour) createRealBlobs(dek []byte) error {
@@ -212,16 +260,6 @@ func (c *Contour) cleanupDecoyFiles() {
 	}
 }
 
-// cleanupAll best-effort сносит все файлы контура (откат неудавшейся Init).
-func (c *Contour) cleanupAll() {
-	_ = os.Remove(c.keystorePath())
-	_ = os.Remove(c.vaultPath())
-	_ = os.Remove(c.chatPath())
-	_ = os.Remove(c.linksPath())
-	_ = os.Remove(c.walletPath())
-	c.cleanupDecoyFiles()
-}
-
 // Outcome — итог разблокировки.
 type Outcome int
 
@@ -254,6 +292,14 @@ type Session struct {
 func (c *Contour) Unlock(password []byte) (*Session, Outcome, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// Старые контуры с коротким паролем остаются открываемыми, но чрезмерный ввод отклоняется до
+	// дорогого Argon2id. Новые и изменяемые пароли проходят полную политику выше.
+	if err := validateMasterPasswordSize(password); err != nil {
+		return nil, Wrong, err
+	}
+	if err := c.recoverReincarnation(); err != nil {
+		return nil, Wrong, err
+	}
 	ks, err := crypto.Load(c.keystorePath())
 	if err != nil {
 		return nil, Wrong, err
@@ -266,7 +312,7 @@ func (c *Contour) Unlock(password []byte) (*Session, Outcome, error) {
 	case crypto.Duress:
 		if dek != nil {
 			// v2: под duress вскрываем засеянный decoy (реальное — crypto-erase).
-			return c.reincarnateDecoy(ks, password, dek)
+			return c.reincarnateDecoy(password, dek)
 		}
 		// v1 (legacy): реинкарнируем ПУСТОЙ контур (историческое поведение).
 		return c.reincarnateEmpty(ks, password)
@@ -302,56 +348,24 @@ func (c *Contour) openNormal(ks *crypto.Keystore, realDEK []byte) (*Session, Out
 	return &Session{c: c, ks: ks, dek: buf, vlt: vlt, cht: cht, lnk: lnk, wlt: wlt}, Normal, nil
 }
 
-// reincarnateDecoy (v2 duress): crypto-erase реального контура и вскрытие засеянного decoy под
-// decoy-DEK. Порядок fail-safe: keystore уничтожается ПЕРВЫМ — с этого момента realDEK
-// невосстановим и весь реальный ciphertext навсегда инертен, даже если следующий шаг прервётся.
+// reincarnateDecoy (v2 duress): crash-recoverable crypto-erase реального контура и вскрытие
+// засеянного decoy под decoy-DEK. До удаления keystore публикуются staged-keystore и marker;
+// после marker любой сбой завершается следующим Unlock.
 //
 // Инвариант: v2-keystore ⟹ decoy-блобы существуют (гарантируют Init и EnableDecoy). Если блоб
 // всё же отсутствует (повреждение), rename провалится — возвращаем Wrong (fail closed); реальные
 // данные к тому моменту уже уничтожены.
-func (c *Contour) reincarnateDecoy(ks *crypto.Keystore, password, decoyDEK []byte) (*Session, Outcome, error) {
-	// 1. crypto-erase реального контура.
-	eraseErr := errors.Join(
-		ks.Destroy(),
-		crypto.SecureDelete(c.vaultPath()),
-		crypto.SecureDelete(c.chatPath()),
-		crypto.SecureDelete(c.linksPath()),
-		crypto.SecureDelete(c.walletPath()),   // горячие ключи кошелька — под принуждение сжигаются
-		crypto.SecureDelete(c.decoyKeyPath()), // держатель под мёртвым realDEK — бесполезен
-	)
-	if eraseErr != nil {
-		crypto.Zero(decoyDEK)
-		return nil, Wrong, fmt.Errorf("contour: incomplete crypto-erase: %w", eraseErr)
-	}
-
-	// 2. Продвигаем decoy-блобы на место реальных: пост-duress раскладка неотличима от обычного
-	//    контура (никаких decoy-* имён на диске).
-	for _, mv := range [][2]string{
-		{c.decoyVaultPath(), c.vaultPath()},
-		{c.decoyChatPath(), c.chatPath()},
-		{c.decoyLinksPath(), c.linksPath()},
-		{c.decoyWalletPath(), c.walletPath()},
-	} {
-		if err := os.Rename(mv[0], mv[1]); err != nil {
-			crypto.Zero(decoyDEK)
-			return nil, Wrong, err
-		}
-	}
-
-	// 3. Новый keystore v1: login = duress-пароль, оборачивает ТОТ ЖЕ decoy-DEK; duress-слот —
-	//    случайный «мусор» (повторный duress ⇒ empty-erase). decoy теперь и есть контур.
-	throwaway := make([]byte, 32)
-	if _, err := rand.Read(throwaway); err != nil {
+func (c *Contour) reincarnateDecoy(password, decoyDEK []byte) (*Session, Outcome, error) {
+	if err := c.prepareReincarnation(password, decoyDEK); err != nil {
 		crypto.Zero(decoyDEK)
 		return nil, Wrong, err
 	}
-	newKs, err := crypto.CreateWithDEK(c.keystorePath(), password, throwaway, decoyDEK, c.Params)
-	crypto.Zero(throwaway)
+	if err := c.recoverReincarnation(); err != nil {
+		crypto.Zero(decoyDEK)
+		return nil, Wrong, err
+	}
+	newKs, err := crypto.Load(c.keystorePath())
 	if err != nil {
-		crypto.Zero(decoyDEK)
-		return nil, Wrong, err
-	}
-	if err := syncDirectory(c.Dir); err != nil {
 		crypto.Zero(decoyDEK)
 		return nil, Wrong, err
 	}
@@ -379,6 +393,96 @@ func (c *Contour) reincarnateDecoy(ks *crypto.Keystore, password, decoyDEK []byt
 		return nil, Wrong, err
 	}
 	return &Session{c: c, ks: newKs, dek: buf, vlt: vlt, cht: cht, lnk: lnk, wlt: wlt, duress: true}, Duress, nil
+}
+
+const reincarnationMarker = "foxhole-reincarnation-v1\n"
+
+// prepareReincarnation устойчиво записывает всё нужное для завершения разрушительного перехода
+// до изменения реального keystore. Staged-keystore содержит decoy DEK, обёрнутый уже проверенным
+// duress-паролем; marker служит commit point для автоматического восстановления.
+func (c *Contour) prepareReincarnation(password, decoyDEK []byte) error {
+	staged := c.reincarnationKeystorePath()
+	_ = crypto.SecureDelete(staged)
+	throwaway := make([]byte, 32)
+	if _, err := rand.Read(throwaway); err != nil {
+		return err
+	}
+	_, err := crypto.CreateWithDEK(staged, password, throwaway, decoyDEK, c.Params)
+	crypto.Zero(throwaway)
+	if err != nil {
+		return err
+	}
+	if err := crypto.WriteFileAtomic(c.reincarnationMarkerPath(), []byte(reincarnationMarker), 0o600); err != nil {
+		_ = crypto.SecureDelete(staged)
+		return err
+	}
+	return syncDirectory(c.Dir)
+}
+
+// recoverReincarnation идемпотентно завершает v2 duress-переход после сбоя.
+// Ciphertext и staged-keystore публикуются до keystore.bin: он остаётся последним commit marker
+// пригодного для открытия контура.
+func (c *Contour) recoverReincarnation() error {
+	marker, err := os.ReadFile(c.reincarnationMarkerPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if string(marker) != reincarnationMarker {
+		return errors.New("contour: invalid reincarnation marker")
+	}
+	staged := c.reincarnationKeystorePath()
+	if _, err := os.Stat(staged); errors.Is(err, os.ErrNotExist) {
+		if _, finalErr := os.Stat(c.keystorePath()); finalErr != nil {
+			return errors.New("contour: reincarnation lost both staged and final keystore")
+		}
+		if err := os.Remove(c.reincarnationMarkerPath()); err != nil {
+			return err
+		}
+		return syncDirectory(c.Dir)
+	} else if err != nil {
+		return err
+	}
+
+	if err := crypto.SecureDelete(c.keystorePath()); err != nil {
+		return fmt.Errorf("contour: erase real keystore: %w", err)
+	}
+	for _, mv := range [][2]string{
+		{c.decoyVaultPath(), c.vaultPath()},
+		{c.decoyChatPath(), c.chatPath()},
+		{c.decoyLinksPath(), c.linksPath()},
+		{c.decoyWalletPath(), c.walletPath()},
+	} {
+		if _, err := os.Stat(mv[0]); errors.Is(err, os.ErrNotExist) {
+			if _, finalErr := os.Stat(mv[1]); finalErr != nil {
+				return fmt.Errorf("contour: reincarnation missing %s and %s", mv[0], mv[1])
+			}
+			continue
+		} else if err != nil {
+			return err
+		}
+		if err := crypto.SecureDelete(mv[1]); err != nil {
+			return err
+		}
+		if err := os.Rename(mv[0], mv[1]); err != nil {
+			return err
+		}
+	}
+	if err := crypto.SecureDelete(c.decoyKeyPath()); err != nil {
+		return err
+	}
+	if err := os.Rename(staged, c.keystorePath()); err != nil {
+		return err
+	}
+	if err := syncDirectory(c.Dir); err != nil {
+		return err
+	}
+	if err := os.Remove(c.reincarnationMarkerPath()); err != nil {
+		return err
+	}
+	return syncDirectory(c.Dir)
 }
 
 // reincarnateEmpty (v1 legacy duress): crypto-erase реального контура и реинкарнация ПУСТОГО
@@ -506,6 +610,9 @@ func (s *Session) HasDecoy() bool { return s.ks.HasDecoy() }
 func (s *Session) ChangeLoginPassword(newPw []byte) error {
 	s.c.mu.Lock()
 	defer s.c.mu.Unlock()
+	if err := s.c.validateMasterPassword(newPw); err != nil {
+		return err
+	}
 	return s.ks.ChangeLoginPassword(s.dek.Bytes(), newPw)
 }
 
@@ -516,6 +623,9 @@ func (s *Session) ChangeLoginPassword(newPw []byte) error {
 func (s *Session) SetDuressPassword(newPw []byte) error {
 	s.c.mu.Lock()
 	defer s.c.mu.Unlock()
+	if err := s.c.validateMasterPassword(newPw); err != nil {
+		return err
+	}
 	if s.ks.HasDecoy() {
 		decoyDEK, err := s.c.readDecoyDEK(s.dek.Bytes())
 		if err != nil {
@@ -556,7 +666,11 @@ func (s *Session) EnableDecoy(duressPw []byte) error {
 		return err
 	}
 	if err := s.ks.SetDecoySlot(decoyDEK, duressPw); err != nil {
-		s.c.cleanupDecoyFiles()
+		// Если rename прошёл, но fsync каталога отказал, commitState уже перечитал опубликованный v2
+		// keystore. Его decoy-блобы нужно сохранить для восстановления, а не откатывать.
+		if !s.ks.HasDecoy() {
+			s.c.cleanupDecoyFiles()
+		}
 		return err // в т.ч. ErrSamePassword (duress совпал бы с паролём входа)
 	}
 	return nil

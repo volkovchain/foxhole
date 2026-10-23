@@ -293,7 +293,7 @@ func (t *transport) unlockInstantRoom(room jid.JID) {
 	query := xmlstream.Wrap(form, xml.StartElement{Name: xml.Name{Space: nsMUCOwner, Local: "query"}})
 	resp, err := t.sess.SendIQElement(ctx, query, stanza.IQ{Type: stanza.SetIQ, To: room})
 	if err == nil {
-		resp.Close()
+		_ = resp.Close()
 	}
 }
 

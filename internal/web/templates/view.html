@@ -4,6 +4,7 @@
 <h1>{{.Rec.Title}} <span class="tag">{{.Rec.Type}}</span></h1>
 
 <dl class="fields">
+ <dt>Группа</dt><dd>{{with index .GroupNames .Rec.GroupID}}{{.}}{{else}}Без группы{{end}}</dd>
   {{if .Rec.Username}}<dt>Логин</dt><dd>{{.Rec.Username}}</dd>{{end}}
   {{if .Rec.Host}}<dt>Хост/URL</dt><dd>{{.Rec.Host}}</dd>{{end}}
   {{if .Rec.Tags}}<dt>Теги</dt><dd><form method="post" action="/vault/search" class="tagform"><input type="hidden" name="csrf" value="{{.CSRF}}">{{range .Rec.Tags}}<button type="submit" name="tag" value="{{.}}" class="tag">{{.}}</button> {{end}}</form></dd>{{end}}

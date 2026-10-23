@@ -10,12 +10,14 @@ import (
 	"foxhole/internal/chat"
 	"foxhole/internal/links"
 	"foxhole/internal/nickgen"
+	"foxhole/internal/organize"
 	"foxhole/internal/vault"
 )
 
 // tplFuncs — функции, доступные в шаблонах.
 var tplFuncs = template.FuncMap{
-	"fpr": formatFingerprint,
+	"fpr":      formatFingerprint,
+	"joinTags": func(tags []string) string { return strings.Join(tags, ", ") },
 }
 
 // formatFingerprint форматирует hex-отпечаток OTR в верхнем регистре блоками по 8 символов
@@ -56,9 +58,9 @@ type templateSet struct {
 
 func parseTemplates() *templateSet {
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"login", "setup", "list", "view", "form", "settings", "decoy", "links", "links_form", "nick", "wallet"} {
+	for _, name := range []string{"login", "setup", "list", "view", "form", "settings", "decoy", "links", "links_form", "nick", "wallet", "groups"} {
 		pages[name] = template.Must(template.New(name).Funcs(tplFuncs).ParseFS(tplFS,
-			"templates/layout.html", "templates/"+name+".html"))
+			"templates/layout.html", "templates/organization.html", "templates/"+name+".html"))
 	}
 	// Единый экран чата: список + выбранный тред/комната на одной странице.
 	// thread.html и room.html — не самостоятельные страницы, а partial-панели
@@ -86,14 +88,22 @@ func (t *templateSet) fragment(name string, data any) (string, error) {
 
 // viewData — единая модель данных для шаблонов.
 type viewData struct {
-	Authed  bool
-	CSRF    string
-	Error   string
-	Flash   string
-	Now     time.Time
-	Records []recordRow
-	Rec     *recordView
-	Form    *formData
+	Groups        []organize.Group
+	GroupNames    map[string]string
+	SelectedGroup string
+	FilterGroup   string
+	FilterTags    []string
+	TagChoices    []tagChoice
+	FilterAction  string
+	FilterReset   string
+	Authed        bool
+	CSRF          string
+	Error         string
+	Flash         string
+	Now           time.Time
+	Records       []recordRow
+	Rec           *recordView
+	Form          *formData
 
 	// подставной контур (decoy): управление доступно только из обычной (не-duress) сессии
 	IsDuress     bool // сессия открыта duress-паролём — скрыть любые следы decoy
@@ -176,6 +186,7 @@ type roomRow struct {
 
 // recordRow — строка списка.
 type recordRow struct {
+	GroupID  string
 	ID       string
 	Title    string
 	Type     vault.RecordType
@@ -202,6 +213,7 @@ type recordView struct {
 
 // linkFormData — данные формы создания/редактирования ссылки.
 type linkFormData struct {
+	GroupID     string
 	Action      string
 	SubmitLabel string
 	ID          string
@@ -241,6 +253,7 @@ func newNickView() *nickView {
 
 // formData — данные формы создания/редактирования.
 type formData struct {
+	GroupID      string
 	Action       string
 	SubmitLabel  string
 	Types        []string

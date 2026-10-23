@@ -15,7 +15,7 @@ Wants=network-online.target tor@default.service
 Type=simple
 User={{ bitcoin_user }}
 Group={{ bitcoin_group }}
-ExecStart={{ bitcoind_bin_path }} -datadir={{ bitcoin_data_dir }} -daemon=0 \
+ExecStart={{ bitcoind_bin_path }} -datadir={{ bitcoin_data_dir }} -conf={{ bitcoin_data_dir }}/bitcoin.conf -daemon=0 \
 {% if bitcoin_network == 'test' %}
     -testnet \
 {% elif bitcoin_network == 'signet' %}
@@ -30,9 +30,6 @@ ExecStart={{ bitcoind_bin_path }} -datadir={{ bitcoin_data_dir }} -daemon=0 \
 {% for peer in bitcoin_onion_peers %}
     -addnode={{ peer }} \
 {% endfor %}
-{% if bitcoin_rpc_user | length > 0 %}
-    -rpcuser={{ bitcoin_rpc_user }} -rpcpassword={{ bitcoin_rpc_pass }} \
-{% endif %}
     -printtoconsole=1
 
 Restart=on-failure

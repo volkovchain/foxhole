@@ -15,6 +15,9 @@ Wants=network-online.target tor@default.service
 Type=simple
 User={{ monero_user }}
 Group={{ monero_group }}
+# Случайные DNS-запросы завершаются на неиспользуемом loopback-порту, а не уходят к resolver хоста
+# под другим UID. P2P discovery ограничен явно заданными onion-пирами.
+Environment=DNS_PUBLIC=tcp://127.0.0.1:9
 ExecStart={{ monerod_bin_path }} --non-interactive --data-dir {{ monero_data_dir }} \
 {% if monero_network != 'mainnet' %}
     --{{ monero_network }} \
@@ -28,7 +31,7 @@ ExecStart={{ monerod_bin_path }} --non-interactive --data-dir {{ monero_data_dir
     --tx-proxy tor,{{ tor_socks_host }}:{{ monero_socks_port }},16 \
     --disable-dns-checkpoints \
 {% for peer in monero_onion_peers %}
-    --add-priority-node {{ peer }} \
+    --add-exclusive-node {{ peer }} \
 {% endfor %}
     --log-level 0
 

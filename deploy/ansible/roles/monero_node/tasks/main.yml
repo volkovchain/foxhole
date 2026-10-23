@@ -2,6 +2,15 @@
 # monero_node — monerod + monero-wallet-rpc как отдельные захардненные systemd-сервисы на loopback.
 # Egress monerod наружу — только через Tor (onion-only); wallet-rpc общается лишь с monerod по
 # loopback. Foxhole драйвит wallet-rpc (см. prompts/08, 09).
+- name: Запретить Monero deploy без явных onion-only пиров
+  ansible.builtin.assert:
+    that:
+      - monero_onion_peers | length > 0
+      - monero_onion_peers | select('match', '^[a-z2-7]{56}\\.onion:[0-9]+$') | list | length == monero_onion_peers | length
+      - monero_rpc_user is match('^[A-Za-z0-9_-]{1,64}$')
+      - monero_rpc_pass is match('^[A-Za-z0-9_-]{32,256}$')
+    fail_msg: "нужны безопасные Monero RPC credentials и явные v3 .onion:port; DNS/clearnet fallback запрещён"
+
 - name: Сервис-пользователь и каталоги monero
   ansible.builtin.import_tasks: user.yml
 

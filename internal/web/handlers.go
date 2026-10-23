@@ -107,11 +107,16 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Normal или Duress: устанавливаем сессию. Подменная (duress) ведёт себя как обычная.
+	// Прямой login может пересечься с уже открытой браузерной сессией. Сначала закрываем её через
+	// lifecycle barrier, чтобы wallet/network-операции не пересеклись с заменой DEK.
+	s.Lock()
+	s.lifecycle.Lock()
 	s.mu.Lock()
 	s.establishLocked(sess)
 	s.rotatePreAuthCSRFLocked()
 	token := s.token
 	s.mu.Unlock()
+	s.lifecycle.Unlock()
 	setSessionCookie(w, token)
 	redirect(w, r, "/vault")
 }
@@ -137,14 +142,15 @@ func (s *Server) handleListSearch(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) renderVaultList(w http.ResponseWriter, r *http.Request, query, tag string) {
 	s.withSession(w, r, func(sess *contour.Session, csrf string) {
+		group, tags := filterValues(r)
 		now := s.now()
 		var rows []recordRow
-		for _, rec := range sess.Vault().Filter(query, tag) {
+		for _, rec := range sess.Vault().FilterLabels(query, group, tags) {
 			rows = append(rows, s.row(rec, now))
 		}
-		s.html(w, "list", viewData{
+		s.organizationHTML(w, sess, "list", viewData{
 			Authed: true, CSRF: csrf, Records: rows, Now: now,
-			Query: query, Tag: tag, AllTags: sess.Vault().AllTags(),
+			Query: query, Tag: tag, FilterGroup: group, FilterTags: tags, FilterAction: "/vault/search", FilterReset: "/vault",
 		})
 	})
 }
@@ -157,13 +163,13 @@ func (s *Server) handleView(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		s.html(w, "view", viewData{Authed: true, CSRF: csrf, Rec: s.recordView(*rec)})
+		s.organizationHTML(w, sess, "view", viewData{Authed: true, CSRF: csrf, Rec: s.recordView(*rec)})
 	})
 }
 
 func (s *Server) handleNewForm(w http.ResponseWriter, r *http.Request) {
-	s.withSession(w, r, func(_ *contour.Session, csrf string) {
-		s.html(w, "form", viewData{Authed: true, CSRF: csrf, Form: &formData{
+	s.withSession(w, r, func(sess *contour.Session, csrf string) {
+		s.organizationHTML(w, sess, "form", viewData{Authed: true, CSRF: csrf, Form: &formData{
 			Action: "/vault/new", SubmitLabel: "Добавить", Types: recordTypes,
 			Type: string(vault.TypePassword), RotationDays: "0",
 		}})
@@ -173,13 +179,17 @@ func (s *Server) handleNewForm(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 	s.withSession(w, r, func(sess *contour.Session, csrf string) {
 		rec := recordFromForm(r)
+		if !sess.Vault().ValidGroup(rec.GroupID) {
+			s.organizationHTML(w, sess, "form", viewData{Authed: true, CSRF: csrf, Error: "группа не найдена", Form: formFromRequest(r, "/vault/new", "Добавить")})
+			return
+		}
 		if rec.Title == "" || rec.Secret == "" {
-			s.html(w, "form", viewData{Authed: true, CSRF: csrf,
+			s.organizationHTML(w, sess, "form", viewData{Authed: true, CSRF: csrf,
 				Error: "название и секрет обязательны", Form: formFromRequest(r, "/vault/new", "Добавить")})
 			return
 		}
 		if msg := normalizeTOTP(&rec); msg != "" {
-			s.html(w, "form", viewData{Authed: true, CSRF: csrf,
+			s.organizationHTML(w, sess, "form", viewData{Authed: true, CSRF: csrf,
 				Error: msg, Form: formFromRequest(r, "/vault/new", "Добавить")})
 			return
 		}
@@ -187,7 +197,7 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 			rec.LastRotatedAt = s.now().UTC()
 		}
 		if _, err := sess.Vault().Add(rec); err != nil {
-			s.html(w, "form", viewData{Authed: true, CSRF: csrf,
+			s.organizationHTML(w, sess, "form", viewData{Authed: true, CSRF: csrf,
 				Error: err.Error(), Form: formFromRequest(r, "/vault/new", "Добавить")})
 			return
 		}
@@ -202,7 +212,7 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 // (создание или правку), чтобы один эндпоинт обслуживал оба потока. С включённым JS этот
 // путь не задействуется — клиент генерирует локально (см. static/app.js).
 func (s *Server) handleGenerate(w http.ResponseWriter, r *http.Request) {
-	s.withSession(w, r, func(_ *contour.Session, csrf string) {
+	s.withSession(w, r, func(sess *contour.Session, csrf string) {
 		action := orDefault(r.PostFormValue("gen_action"), "/vault/new")
 		label := "Добавить"
 		if action != "/vault/new" {
@@ -214,7 +224,7 @@ func (s *Server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 			fd.Secret = secret
 			fd.GenEntropy = pwgen.RandomEntropy(opts)
 		}
-		s.html(w, "form", viewData{Authed: true, CSRF: csrf, Form: fd})
+		s.organizationHTML(w, sess, "form", viewData{Authed: true, CSRF: csrf, Form: fd})
 	})
 }
 
@@ -235,10 +245,10 @@ func (s *Server) handleEditForm(w http.ResponseWriter, r *http.Request) {
 				secret = k.URI(rec.Title)
 			}
 		}
-		s.html(w, "form", viewData{Authed: true, CSRF: csrf, Form: &formData{
+		s.organizationHTML(w, sess, "form", viewData{Authed: true, CSRF: csrf, Form: &formData{
 			Action: "/vault/" + rec.ID + "/edit", SubmitLabel: "Сохранить", Types: recordTypes,
 			ID: rec.ID, Title: rec.Title, Type: string(rec.Type), Username: rec.Username,
-			Host: rec.Host, Tags: strings.Join(rec.Tags, ", "), Notes: rec.Notes,
+			GroupID: rec.GroupID, Host: rec.Host, Tags: strings.Join(rec.Tags, ", "), Notes: rec.Notes,
 			RotationDays: strconv.Itoa(rec.RotationPeriodDays), Secret: secret,
 		}})
 	})
@@ -253,23 +263,27 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		upd := recordFromForm(r)
+		if !sess.Vault().ValidGroup(upd.GroupID) {
+			s.organizationHTML(w, sess, "form", viewData{Authed: true, CSRF: csrf, Error: "группа не найдена", Form: formFromRequest(r, "/vault/"+id+"/edit", "Сохранить")})
+			return
+		}
 		upd.ID = rec.ID
 		upd.LastRotatedAt = rec.LastRotatedAt // ротацию и историю правка не трогает
 		upd.History = rec.History
 		if upd.Title == "" || upd.Secret == "" {
 			fd := formFromRequest(r, "/vault/"+rec.ID+"/edit", "Сохранить")
 			fd.ID = rec.ID
-			s.html(w, "form", viewData{Authed: true, CSRF: csrf, Error: "название и секрет обязательны", Form: fd})
+			s.organizationHTML(w, sess, "form", viewData{Authed: true, CSRF: csrf, Error: "название и секрет обязательны", Form: fd})
 			return
 		}
 		if msg := normalizeTOTP(&upd); msg != "" {
 			fd := formFromRequest(r, "/vault/"+rec.ID+"/edit", "Сохранить")
 			fd.ID = rec.ID
-			s.html(w, "form", viewData{Authed: true, CSRF: csrf, Error: msg, Form: fd})
+			s.organizationHTML(w, sess, "form", viewData{Authed: true, CSRF: csrf, Error: msg, Form: fd})
 			return
 		}
 		if err := sess.Vault().Update(upd); err != nil {
-			s.html(w, "form", viewData{Authed: true, CSRF: csrf, Error: err.Error(),
+			s.organizationHTML(w, sess, "form", viewData{Authed: true, CSRF: csrf, Error: err.Error(),
 				Form: formFromRequest(r, "/vault/"+rec.ID+"/edit", "Сохранить")})
 			return
 		}
@@ -393,7 +407,7 @@ func clearSessionCookie(w http.ResponseWriter) {
 }
 
 func (s *Server) row(rec vault.Record, now time.Time) recordRow {
-	row := recordRow{ID: rec.ID, Title: rec.Title, Type: rec.Type, Username: rec.Username, Tags: rec.Tags}
+	row := recordRow{GroupID: rec.GroupID, ID: rec.ID, Title: rec.Title, Type: rec.Type, Username: rec.Username, Tags: rec.Tags}
 	if due, ok := rec.NextRotationDue(); ok {
 		row.NextDue = due.Format("2006-01-02")
 		row.Overdue = now.After(due)
@@ -458,6 +472,7 @@ func normalizeTOTP(rec *vault.Record) string {
 
 func recordFromForm(r *http.Request) vault.Record {
 	var rec vault.Record
+	rec.GroupID = strings.TrimSpace(r.PostFormValue("group"))
 	rec.Title = strings.TrimSpace(r.PostFormValue("title"))
 	rec.Type = vault.RecordType(orDefault(r.PostFormValue("type"), string(vault.TypePassword)))
 	rec.Username = strings.TrimSpace(r.PostFormValue("username"))
@@ -477,7 +492,7 @@ func recordFromForm(r *http.Request) vault.Record {
 
 func formFromRequest(r *http.Request, action, label string) *formData {
 	return &formData{
-		Action: action, SubmitLabel: label, Types: recordTypes,
+		Action: action, SubmitLabel: label, Types: recordTypes, GroupID: strings.TrimSpace(r.PostFormValue("group")),
 		Title: r.PostFormValue("title"), Type: r.PostFormValue("type"),
 		Username: r.PostFormValue("username"), Host: r.PostFormValue("host"),
 		Tags: r.PostFormValue("tags"), Notes: r.PostFormValue("notes"),

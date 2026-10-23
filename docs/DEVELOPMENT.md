@@ -142,6 +142,12 @@ go test -tags integration -race -count=1 ./internal/chat/xmpp/ ./internal/chat/o
 `down` удаляет контейнер `foxhole-xmpp-test`. Не запускай его, если одноимённый контейнер нужен для
 другой сессии. Живая проверка покрывает STARTTLS/SASL, 1:1, reconnect, OTR/SMP, roster/presence и MUC.
 Tor -> `.onion` остаётся отдельным сетевым leg и требует настоящего onion-XMPP endpoint.
+Для него укажи `FOXHOLE_XMPP_TOR_SOCKS=127.0.0.1:<SOCKS-порт>` вместе с onion в
+`FOXHOLE_XMPP_ADDR`/`FOXHOLE_XMPP_DOMAIN`, pinned CA в `FOXHOLE_XMPP_CACERT` и временными
+учётками. В XMPP и OTR integration tests этот параметр включает настоящий Tor; без него
+сохраняется локальный testserver. Tor-клиенту нужен отдельный client-auth сервера.
+Такой прогон выполнен 2026-10-23 против ejabberd 26.09 на сервере lifebackend.
+Учётки для тестов создаются временно и удаляются после прогона; пароль владельца не используется.
 
 После протокольной фичи нужен также путь через живой `foxholed` (HTTP -> engine -> wrapper -> XMPP),
 потому что unit/transport tests не обнаруживают ошибки конфигурации daemon и session lifecycle.

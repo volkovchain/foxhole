@@ -4,14 +4,15 @@
   <h1>Новый контур</h1>
   <p class="muted small">Задайте два разных пароля. <strong>Пароль входа</strong> открывает контур.
   <strong>Duress-пароль</strong> при вводе необратимо уничтожает данные (crypto-erase) и подменяет
-  контур пустым — на случай принуждения. Запомните оба: восстановления нет.</p>
+  контур пустым — на случай принуждения. Используйте разные фразы не короче 20 символов
+  (рекомендуется 6+ случайных слов). Запомните оба: восстановления нет.</p>
   <form method="post" action="/setup" autocomplete="off">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <label>Пароль входа<input type="password" name="login" required autocomplete="off"></label>
-    <label>Пароль входа (повтор)<input type="password" name="login_confirm" required autocomplete="off"></label>
+    <label>Пароль входа<input type="password" name="login" minlength="20" required autocomplete="off"></label>
+    <label>Пароль входа (повтор)<input type="password" name="login_confirm" minlength="20" required autocomplete="off"></label>
     <hr>
-    <label>Duress-пароль<input type="password" name="duress" required autocomplete="off"></label>
-    <label>Duress-пароль (повтор)<input type="password" name="duress_confirm" required autocomplete="off"></label>
+    <label>Duress-пароль<input type="password" name="duress" minlength="20" required autocomplete="off"></label>
+    <label>Duress-пароль (повтор)<input type="password" name="duress_confirm" minlength="20" required autocomplete="off"></label>
     <button type="submit">Создать контур</button>
   </form>
 </section>

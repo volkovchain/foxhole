@@ -8,6 +8,7 @@
 package crypto
 
 import (
+	"bytes"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -21,6 +22,8 @@ import (
 // ErrDecrypt возвращается, когда AEAD не проходит аутентификацию (неверный ключ или
 // повреждённые данные). Намеренно не уточняет причину.
 var ErrDecrypt = errors.New("crypto: decryption failed")
+
+const domainEnvelopePrefix = "FHD1:"
 
 // Encrypt шифрует plaintext ключом key (32 байта) через XChaCha20-Poly1305.
 // Возвращает nonce(24) || ciphertext+tag(16). Nonce случайный на каждый вызов.
@@ -71,6 +74,34 @@ func DecryptAD(key, blob, ad []byte) ([]byte, error) {
 	return pt, nil
 }
 
+// EncryptDomain связывает persistent ciphertext с логическим store и версией формата.
+// Аутентифицированный открытый заголовок позволяет выбрать формат, но запрещает подмену между
+// store, использующими общий DEK контура.
+func EncryptDomain(key []byte, domain string, plaintext []byte) ([]byte, error) {
+	header := []byte(domainEnvelopePrefix + domain + ":")
+	sealed, err := EncryptAD(key, plaintext, header)
+	if err != nil {
+		return nil, err
+	}
+	return append(header, sealed...), nil
+}
+
+// DecryptDomain открывает domain-bound envelope. legacy=true обозначает формат до FHD1 и позволяет
+// мигрировать его после строгой проверки схемы. FHD1-envelope другого domain всегда отклоняется и
+// никогда не считается legacy.
+func DecryptDomain(key []byte, domain string, blob []byte) (plain []byte, legacy bool, err error) {
+	header := []byte(domainEnvelopePrefix + domain + ":")
+	if bytes.HasPrefix(blob, []byte(domainEnvelopePrefix)) {
+		if !bytes.HasPrefix(blob, header) {
+			return nil, false, ErrDecrypt
+		}
+		plain, err := DecryptAD(key, blob[len(header):], header)
+		return plain, false, err
+	}
+	plain, err = Decrypt(key, blob)
+	return plain, true, err
+}
+
 // Zero затирает срез нулями. ВНИМАНИЕ: для эфемерных ключей (KEK) это best-effort —
 // Go-рантайм может оставить копии при перемещении/GC. Долгоживущие секреты (DEK сессии)
 // держатся в mlock'd-памяти на уровне демона/CLI (memguard), а не здесь.
@@ -89,18 +120,18 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 		return err
 	}
 	tmpName := tmp.Name()
-	defer os.Remove(tmpName) // no-op после успешного rename
+	defer func() { _ = os.Remove(tmpName) }() // no-op после успешного rename
 
 	if err := tmp.Chmod(perm); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return err
 	}
 	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return err
 	}
 	if err := tmp.Sync(); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return err
 	}
 	if err := tmp.Close(); err != nil {

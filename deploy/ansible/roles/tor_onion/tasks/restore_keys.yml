@@ -1,7 +1,7 @@
 ---
-- name: Проверить наличие зашифрованных onion-ключей на контроллере
+- name: Проверить наличие onion-ключей на контроллере
   ansible.builtin.stat:
-    path: "{{ role_path }}/files/onion/hs_ed25519_secret_key"
+    path: "{{ onion_keys_source_dir }}/hs_ed25519_secret_key"
   delegate_to: localhost
   become: false
   run_once: true
@@ -13,20 +13,21 @@
     that:
       - foxhole_onion_key_file.stat.exists | default(false)
     fail_msg: >-
-      onion_restore_keys=true, но roles/tor_onion/files/onion/hs_ed25519_secret_key отсутствует.
+      onion_restore_keys=true, но {{ onion_keys_source_dir }}/hs_ed25519_secret_key отсутствует.
       Запустите scripts/import-onion-keys.sh (зашифрует ключи из ~/onion-keys/<addr>.onion/ через
       ansible-vault) ИЛИ установите onion_restore_keys=false, чтобы Tor сгенерировал НОВЫЙ адрес.
   when: onion_restore_keys | bool
 
 - name: Восстановить onion-ключи (vault-decrypt при копировании)
   ansible.builtin.copy:
-    src: "onion/{{ item }}"
+    src: "{{ onion_keys_source_dir }}/{{ item }}"
     dest: "{{ onion_hs_dir }}/{{ item }}"
     owner: "{{ tor_user }}"
     group: "{{ tor_user }}"
     mode: "0600"
   loop:
-    - hostname
+    # hostname вычисляет Tor из ключа; он нормализует перевод строки, поэтому
+    # копирование исходного hostname вызывало лишний restart при каждом deploy.
     - hs_ed25519_public_key
     - hs_ed25519_secret_key
   when: onion_restore_keys | bool

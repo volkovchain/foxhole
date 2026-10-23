@@ -10,6 +10,7 @@
 package vault
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"foxhole/internal/crypto"
+	"foxhole/internal/organize"
 )
 
 // ErrNotFound — запись не найдена.
@@ -44,6 +46,7 @@ type SecretVersion struct {
 
 // Record — единица хранения доступа.
 type Record struct {
+	GroupID            string          `json:"group_id,omitempty"`
 	ID                 string          `json:"id"`
 	Title              string          `json:"title"`
 	Type               RecordType      `json:"type"`
@@ -90,13 +93,16 @@ func (r Record) RotationOverdue(now time.Time) bool {
 
 // Vault — расшифрованное хранилище в памяти, привязанное к файлу и DEK.
 type Vault struct {
+	groups  []organize.Group
 	path    string
 	dek     []byte
 	Records []Record `json:"records"`
 }
 
 type fileModel struct {
-	Records []Record `json:"records"`
+	SchemaVersion int              `json:"schema_version,omitempty"`
+	Groups        []organize.Group `json:"groups,omitempty"`
+	Records       []Record         `json:"records"`
 }
 
 // Create создаёт пустой vault по пути path, зашифрованный под dek, и сохраняет его.
@@ -114,19 +120,33 @@ func Open(path string, dek []byte) (*Vault, error) {
 	if err != nil {
 		return nil, err
 	}
-	plain, err := crypto.Decrypt(dek, blob)
+	plain, legacy, err := crypto.DecryptDomain(dek, "vault-v1", blob)
 	if err != nil {
 		return nil, err
 	}
+	defer crypto.Zero(plain)
 	var fm fileModel
-	if err := json.Unmarshal(plain, &fm); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(plain))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&fm); err != nil {
 		return nil, err
 	}
-	crypto.Zero(plain)
+	if fm.SchemaVersion < 0 || fm.SchemaVersion > 2 {
+		return nil, errors.New("vault: unsupported schema version")
+	}
+	if err := validateGroups(fm.Groups); err != nil {
+		return nil, err
+	}
 	if fm.Records == nil {
 		fm.Records = []Record{}
 	}
-	return &Vault{path: path, dek: dek, Records: fm.Records}, nil
+	v := &Vault{path: path, dek: dek, Records: fm.Records, groups: fm.Groups}
+	if legacy {
+		if err := v.Save(); err != nil {
+			return nil, err
+		}
+	}
+	return v, nil
 }
 
 // Save сериализует и атомарно записывает зашифрованный vault.
@@ -135,11 +155,15 @@ func (v *Vault) Save() error {
 }
 
 func (v *Vault) saveRecords(records []Record) error {
-	plain, err := json.Marshal(fileModel{Records: records})
+	return v.saveModel(fileModel{SchemaVersion: 2, Records: records, Groups: v.groups})
+}
+
+func (v *Vault) saveModel(model fileModel) error {
+	plain, err := json.Marshal(model)
 	if err != nil {
 		return err
 	}
-	blob, err := crypto.Encrypt(v.dek, plain)
+	blob, err := crypto.EncryptDomain(v.dek, "vault-v1", plain)
 	crypto.Zero(plain)
 	if err != nil {
 		return err
@@ -149,6 +173,7 @@ func (v *Vault) saveRecords(records []Record) error {
 
 // Add добавляет запись: присваивает ID (если пуст) и метки времени, затем сохраняет.
 func (v *Vault) Add(r Record) (Record, error) {
+	r.Tags = organize.Tags(r.Tags)
 	now := time.Now().UTC()
 	if r.ID == "" {
 		id, err := newID()
@@ -269,6 +294,7 @@ func (v *Vault) Find(idOrTitle string) (*Record, int, bool) {
 
 // Update заменяет запись с тем же ID и сохраняет.
 func (v *Vault) Update(r Record) error {
+	r.Tags = organize.Tags(r.Tags)
 	for i := range v.Records {
 		if v.Records[i].ID == r.ID {
 			r.CreatedAt = v.Records[i].CreatedAt

@@ -1,0 +1,28 @@
+{{define "title"}}Группы{{end}}
+{{define "content"}}
+<h1>Группы</h1>
+<p class="muted">Общие для сейфа, кошельков и ссылок. У записи одна группа или «Без группы» и несколько тегов.</p>
+<form method="post" action="/groups/save" class="card">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <label>Новая группа<input name="name" maxlength="80" required autocomplete="off"></label>
+  <button type="submit">Создать группу</button>
+</form>
+{{range .Groups}}
+<section class="card">
+  <form method="post" action="/groups/save">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <input type="hidden" name="id" value="{{.ID}}">
+    <label>Название группы<input name="name" value="{{.Name}}" maxlength="80" required autocomplete="off"></label>
+    <button type="submit">Переименовать</button>
+  </form>
+  <details><summary>Удалить группу</summary>
+    <p>Записи сохранятся и станут «Без группы». Их теги останутся.</p>
+    <form method="post" action="/groups/delete">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <input type="hidden" name="id" value="{{.ID}}">
+      <button type="submit" class="danger">Удалить группу</button>
+    </form>
+  </details>
+</section>
+{{else}}<p class="muted">Групп пока нет.</p>{{end}}
+{{end}}

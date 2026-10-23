@@ -1,8 +1,8 @@
 # {{ ansible_managed }}
 # monero-wallet-rpc — RPC, который драйвит foxholed (баланс/адреса/история/переводы). Общается
 # ТОЛЬКО с monerod по loopback; наружу сам не ходит (сеть — забота monerod). RPC слушает loopback.
-# Пароль wallet-файла передаёт foxholed через open_wallet (здесь его нет). ⚠ --rpc-login (если
-# задан) виден в `ps`/юните root'у — компромисс single-owner; иначе RPC защищён loopback+firewall.
+# Пароль wallet-файла передаёт foxholed через open_wallet (здесь его нет). RPC login лежит только
+# в закрытом config-файле и не попадает в argv или публичный systemd unit.
 [Unit]
 Description=Monero wallet RPC (driven by foxholed over loopback)
 After=network-online.target monerod.service
@@ -12,18 +12,13 @@ Wants=monerod.service
 Type=simple
 User={{ monero_user }}
 Group={{ monero_group }}
-ExecStart={{ monero_wallet_rpc_bin_path }} --non-interactive \
+ExecStart={{ monero_wallet_rpc_bin_path }} --config-file /etc/monero-wallet-rpc.conf --non-interactive \
 {% if monero_network != 'mainnet' %}
     --{{ monero_network }} \
 {% endif %}
     --rpc-bind-ip {{ monero_rpc_host }} --rpc-bind-port {{ monero_wallet_rpc_port }} \
     --daemon-address {{ monero_rpc_host }}:{{ monerod_rpc_port }} --trusted-daemon \
     --wallet-dir {{ monero_wallet_dir }} \
-{% if monero_rpc_user | length > 0 %}
-    --rpc-login {{ monero_rpc_user }}:{{ monero_rpc_pass }} \
-{% else %}
-    --disable-rpc-login \
-{% endif %}
     --log-level 0
 
 Restart=on-failure

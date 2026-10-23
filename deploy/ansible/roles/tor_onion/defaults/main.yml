@@ -8,3 +8,5 @@ tor_signing_key_url: "https://deb.torproject.org/torproject.org/A3C4F0F979CAA22C
 tor_signing_key_path: /etc/apt/keyrings/deb.torproject.org.asc
 # Таймаут ожидания публикации onion hostname (сек).
 tor_hostname_wait_timeout: 90
+# Можно читать ключи из защищённого каталога контроллера, не копируя plaintext в repo.
+onion_keys_source_dir: "{{ role_path }}/files/onion"

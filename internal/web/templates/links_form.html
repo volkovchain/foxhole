@@ -1,12 +1,14 @@
 {{define "title"}}{{.LinkForm.SubmitLabel}}{{end}}
 {{define "content"}}
+{{template "tagSuggestions" .}}
 <p class="crumb"><a href="/links">← Ссылки</a></p>
 <h1>{{.LinkForm.SubmitLabel}}</h1>
 <form method="post" action="{{.LinkForm.Action}}" class="card" autocomplete="off">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <label>Название<input type="text" name="title" value="{{.LinkForm.Title}}" required></label>
   <label>URL<input type="text" name="url" value="{{.LinkForm.URL}}" placeholder="https://… или https://….onion" required></label>
-  <label>Теги (через запятую)<input type="text" name="tags" value="{{.LinkForm.Tags}}"></label>
+  {{template "groupField" .}}
+  <label>Теги (через запятую)<input type="text" name="tags" list="known-tags" value="{{.LinkForm.Tags}}"></label>
   <label>Заметки<textarea name="notes" rows="3">{{.LinkForm.Notes}}</textarea></label>
   <button type="submit">{{.LinkForm.SubmitLabel}}</button>
 </form>

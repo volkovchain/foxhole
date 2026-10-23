@@ -2,6 +2,13 @@
 # bitcoin_node (ОПЦИОНАЛЬНО) — bitcoind как захардненный systemd-сервис, egress только через Tor
 # (onion-only). Для BTC-бэкенда neutrino этот узел НЕ обязателен (foxholed сам ходит к пирам через
 # Tor); роль нужна лишь на пути «свой полный узел» (напр. neutrino к своему bitcoind по onion).
+- name: Проверить безопасный формат Bitcoin RPC credentials
+  ansible.builtin.assert:
+    that:
+      - bitcoin_rpc_user is match('^[A-Za-z0-9_-]{1,64}$')
+      - bitcoin_rpc_pass is match('^[A-Za-z0-9_-]{32,256}$')
+    fail_msg: "bitcoin RPC credentials обязательны и должны быть безопасны для config-файла"
+
 - name: Сервис-пользователь и каталог bitcoin
   ansible.builtin.import_tasks: user.yml
 

@@ -13,6 +13,7 @@ profile monero-wallet-rpc {{ monero_wallet_rpc_bin_path }} flags=(attach_disconn
   network unix stream,
 
   {{ monero_wallet_rpc_bin_path }} mr,
+  /etc/monero-wallet-rpc.conf r,
 
   # Только каталог wallet-файлов (не весь блокчейн).
   {{ monero_wallet_dir }}/ rw,

@@ -1,5 +1,6 @@
 {{define "title"}}{{.Form.SubmitLabel}}{{end}}
 {{define "content"}}
+{{template "tagSuggestions" .}}
 <p class="crumb"><a href="/vault">← Сейф</a></p>
 <h1>{{.Form.SubmitLabel}}</h1>
 <form method="post" action="{{.Form.Action}}" class="card" autocomplete="off">
@@ -12,7 +13,8 @@
   </label>
   <label>Логин<input type="text" name="username" value="{{.Form.Username}}" autocomplete="off"></label>
   <label>Хост/URL<input type="text" name="host" value="{{.Form.Host}}"></label>
-  <label>Теги (через запятую)<input type="text" name="tags" value="{{.Form.Tags}}"></label>
+  {{template "groupField" .}}
+  <label>Теги (через запятую)<input type="text" name="tags" list="known-tags" value="{{.Form.Tags}}"></label>
   <label>Заметки<textarea name="notes" rows="3">{{.Form.Notes}}</textarea></label>
   <label>Период ротации, дней (0 = нет)<input type="number" name="rotation_days" min="0" value="{{.Form.RotationDays}}"></label>
   <label>Секрет

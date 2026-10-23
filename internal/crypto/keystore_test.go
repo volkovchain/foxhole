@@ -161,6 +161,24 @@ func TestChangeLoginPassword(t *testing.T) {
 	}
 }
 
+func TestPasswordUpdateWriteFailureRestoresInMemoryState(t *testing.T) {
+	path := tmpKS(t)
+	ks, dek, err := Create(path, []byte("old"), []byte("duress"), testParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ks.path = filepath.Join(t.TempDir(), "missing", "keystore.bin")
+	if err := ks.ChangeLoginPassword(dek, []byte("new")); err == nil {
+		t.Fatal("expected write failure")
+	}
+	if res, _ := ks.Unlock([]byte("old")); res != Normal {
+		t.Fatalf("old password lost in memory after failed write: %v", res)
+	}
+	if res, _ := ks.Unlock([]byte("new")); res != Wrong {
+		t.Fatalf("unpersisted password became active in memory: %v", res)
+	}
+}
+
 func TestChangeLoginToDuressRejected(t *testing.T) {
 	path := tmpKS(t)
 	ks, dek, err := Create(path, []byte("login"), []byte("duress"), testParams)

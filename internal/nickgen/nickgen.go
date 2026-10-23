@@ -208,10 +208,6 @@ func (c *genCtx) chance(num, den int) bool {
 	return v < num
 }
 
-// addBits добавляет к оценке энтропии величину, которую стиль посчитал сам
-// (например при выборе из пула, размер которого он не хочет раскрывать через intn).
-func (c *genCtx) addBits(x float64) { c.bits += x }
-
 // rarityHint переводит энтропию в человекочитаемую оценку редкости. Выдуманные
 // (invented) основы дополнительно смещают оценку вверх — их почти нет в занятых.
 func rarityHint(bitsVal float64, style string) string {

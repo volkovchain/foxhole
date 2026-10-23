@@ -1,0 +1,10 @@
+version: "2"
+
+linters:
+  exclusions:
+    rules:
+      # В test fixtures возврат некоторых вспомогательных API не относится к проверке.
+      # Production-код остаётся полностью покрыт errcheck.
+      - path: _test\.go
+        linters:
+          - errcheck

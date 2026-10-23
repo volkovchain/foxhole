@@ -15,6 +15,7 @@
 //	FOXHOLE_XMPP_ADDR    host:port сервера (напр. 127.0.0.1:5222)
 //	FOXHOLE_XMPP_DOMAIN  доменная часть JID / vhost (напр. localhost)
 //	FOXHOLE_XMPP_CACERT  путь к PEM-сертификату для доверия (pinning самоподписанного)
+//	FOXHOLE_XMPP_TOR_SOCKS  настоящий Tor SOCKS endpoint; без него локальный testserver
 //	FOXHOLE_XMPP_USER_A / FOXHOLE_XMPP_PASS_A  первая учётка (localpart, пароль)
 //	FOXHOLE_XMPP_USER_B / FOXHOLE_XMPP_PASS_B  вторая учётка
 //
@@ -28,6 +29,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -83,17 +85,26 @@ func getenvDefault(k, def string) string {
 
 func (e liveEnv) jid(local string) string { return local + "@" + e.domain }
 
+// FOXHOLE_XMPP_TOR_SOCKS включает настоящий Tor-путь вместо локального testserver.
+func (e liveEnv) config() Config {
+	cfg := Config{TLSConfig: e.tls, TorSOCKS: os.Getenv("FOXHOLE_XMPP_TOR_SOCKS")}
+	if cfg.TorSOCKS == "" {
+		cfg.directDialer = &net.Dialer{Timeout: 20 * time.Second}
+	}
+	return cfg
+}
+
 // dial создаёт и подключает транспорт для учётки, возвращает канал входящих.
 func (e liveEnv) dial(t *testing.T, local, pass string) (chat.Transport, <-chan chat.IncomingMessage) {
 	t.Helper()
 	port, _ := strconv.Atoi(e.port)
-	factory := Factory(Config{TLSConfig: e.tls})
+	factory := Factory(e.config())
 	tr, err := factory(chat.Account{
 		JID:      e.jid(local),
 		Password: pass,
 		Server:   e.host,
 		Port:     port,
-		UseTor:   false, // живой сервер — localhost-контейнер; Tor-маршрут к нему не ведёт
+		UseTor:   true, // legacy-поле; прямой dialer внедряет только тест этого пакета
 	})
 	if err != nil {
 		t.Fatalf("factory(%s): %v", local, err)
@@ -208,7 +219,7 @@ func TestLiveNotifySelf(t *testing.T) {
 func TestLiveWrongPassword(t *testing.T) {
 	e := loadEnv(t)
 	port, _ := strconv.Atoi(e.port)
-	factory := Factory(Config{TLSConfig: e.tls})
+	factory := Factory(e.config())
 	tr, err := factory(chat.Account{
 		JID: e.jid(e.userA), Password: "definitely-wrong-password",
 		Server: e.host, Port: port,
@@ -221,6 +232,10 @@ func TestLiveWrongPassword(t *testing.T) {
 	defer cancel()
 	if _, err := tr.Connect(ctx); err == nil {
 		t.Fatal("ожидалась ошибка аутентификации при неверном пароле, получили nil")
+	} else if !strings.Contains(err.Error(), "not-authorized") && err.Error() != "Invalid username or password" {
+		// Mellium возвращает серверный SASL <text>, если он присутствует,
+		// вместо имени condition. ejabberd использует именно этот текст.
+		t.Fatalf("ожидался отказ SASL, а не ошибка сети/TLS: %v", err)
 	}
 }
 
